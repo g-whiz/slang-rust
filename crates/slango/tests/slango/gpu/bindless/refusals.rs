@@ -2,12 +2,13 @@
 //! makes invalid.
 
 use slango::{
-    Buffer, BufferHandle, DeviceOptions, ErrorKind, FilterMode, RenderPipelineOptions,
-    ResourceTable, TextureFormat,
+    Buffer, BufferHandle, DeviceOptions, ErrorKind, FilterMode, LinkModule, LinkOptions,
+    LinkSession, RenderPipelineOptions, ResourceTable, TextureFormat,
 };
 
 use super::{PIPELINE, TWO_KERNELS, assert_plain_runs, assert_refused};
 use crate::common::{bindless_device, buffer, load, render_pipeline, sampler, texture};
+use crate::gpu::link::source;
 
 pub(super) const INVALID: ErrorKind = ErrorKind::InvalidArgument;
 
@@ -251,6 +252,7 @@ fn a_call_of_a_function_takes_no_table() -> slango::Result<()> {
 
 const HIDDEN: &str = r#"
 typealias H = DescriptorHandle<StructuredBuffer<float>>;
+struct Holder { uint id; H handle; };
 StructuredBuffer<ELEMENT> p;
 RWStructuredBuffer<float> results;
 
@@ -269,12 +271,81 @@ fn a_module_that_reads_handles_in_a_tuple_or_an_optional_does_not_load() {
         ("Tuple<H, H>", "p[0]._0[0]"),
         ("Tuple<H, H>", "p[3]._1[1]"),
         ("Optional<H>", "p[1].value[1]"),
+        ("Optional<Holder>", "p[1].value.handle[1]"),
+        ("Optional<Optional<Holder>>", "p[1].value.value.handle[1]"),
     ] {
         let source = HIDDEN.replace("ELEMENT", element).replace("READ", read);
         assert_refused(
             device.load_module_from_source("hidden", &source),
             ErrorKind::UnsupportedParameter,
             &["`p`", "descriptor handle"],
+        );
+    }
+}
+
+const GIVEN: &str = r#"
+public struct Number { public float x; };
+public extern struct Chosen = Number;
+type_param T;
+PARAMETER p;
+RWStructuredBuffer<ELEMENT> copy;
+uniform DescriptorHandle<StructuredBuffer<float>> direct;
+RWStructuredBuffer<float> results;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void run()
+{
+    copy[0] = READ;
+    results[0] = direct[0];
+}
+"#;
+
+const EXPORTED: &str = "import given;
+public export struct Chosen = DescriptorHandle<StructuredBuffer<float>>;
+";
+
+#[test]
+fn a_module_that_a_link_gives_a_handle_for_a_type_in_a_buffer_does_not_load() {
+    let name = "a_module_that_a_link_gives_a_handle_for_a_type_in_a_buffer_does_not_load";
+    let Some(device) = bindless_device(name) else {
+        return;
+    };
+    for (element, parameter, read) in [
+        ("T", "StructuredBuffer<T>", "p[1]"),
+        ("Optional<T>", "StructuredBuffer<Optional<T>>", "p[1]"),
+        (
+            "Optional<Optional<T>>",
+            "StructuredBuffer<Optional<Optional<T>>>",
+            "p[1]",
+        ),
+        ("T", "uniform T", "p"),
+        ("Chosen", "StructuredBuffer<Chosen>", "p[1]"),
+        (
+            "Optional<Chosen>",
+            "StructuredBuffer<Optional<Chosen>>",
+            "p[1]",
+        ),
+        ("Chosen", "uniform Chosen", "p"),
+    ] {
+        let session = LinkSession::new(&device).expect("a link session");
+        let text = GIVEN
+            .replace("ELEMENT", element)
+            .replace("PARAMETER", parameter)
+            .replace("READ", read);
+        let given = source(&session, "given", &text);
+        let exported = source(&session, "exported", EXPORTED);
+        let link = |ty: &str, modules: &[&LinkModule]| {
+            session.link(modules, &LinkOptions::new().with_global_arguments([ty]))
+        };
+        if let Err(error) = link("Number", &[&given]) {
+            panic!("{parameter} of numbers: {error:?}");
+        }
+        let handle = "DescriptorHandle<StructuredBuffer<float>>";
+        assert_refused(
+            link(handle, &[&given, &exported]),
+            ErrorKind::UnsupportedParameter,
+            &["`p`", "descriptor handle where slango cannot check it"],
         );
     }
 }

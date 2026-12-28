@@ -52,6 +52,8 @@ void through() { output[0] = (*input)[1]; }
 [shader("compute")]
 [numthreads(1, 1, 1)]
 void plain() { output[0] = 9; }
+
+uint fetched(uint at) { return (*input)[at]; }
 "#;
 
 /// Draws with a colour that the fragment entry point reads through a handle.
@@ -131,6 +133,15 @@ pub(super) fn assert_unsupported(device: &Device, need: &str) -> slango::Result<
         module.kernel("through"),
         ErrorKind::Unsupported,
         &["`through` reaches a resource through a handle", need],
+    );
+    let fetched = module.function("fetched")?;
+    assert_refused(
+        fetched.call().set("at", 1_u32).evaluate::<u32>(),
+        ErrorKind::Unsupported,
+        &[
+            "the function `fetched` reaches a resource through a handle",
+            need,
+        ],
     );
     assert_plain_runs(device, &module)
 }

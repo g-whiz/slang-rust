@@ -1002,6 +1002,26 @@ fn a_buffer_that_can_hide_handles_is_refused_only_in_code_that_reads_the_heap() 
             "p[1].value.handle[1]",
         ),
         (
+            "StructuredBuffer<Optional<Optional<Holder>>> p;",
+            "p[1].value.value.handle[1]",
+        ),
+        (
+            "StructuredBuffer<Optional<Optional<Optional<Holder>>>> p;",
+            "p[1].value.value.value.handle[1]",
+        ),
+        (
+            "struct S { Optional<Optional<Holder>>* value; }; StructuredBuffer<S> p;",
+            "p[1].value->value.value.handle[1]",
+        ),
+        (
+            "StructuredBuffer<Optional<Holder*>> p;",
+            "p[1].value->handle[1]",
+        ),
+        (
+            "StructuredBuffer<Optional<Optional<Holder*>>> p;",
+            "p[1].value.value->handle[1]",
+        ),
+        (
             "StructuredBuffer<Optional<Tuple<uint2, uint>>> p;",
             "p[1].value._0.x",
         ),
@@ -1171,6 +1191,14 @@ fn elements_without_a_hidden_handle_stay_supported_in_code_that_reads_the_heap()
         (
             "struct S { Optional<Optional<uint2>> value; }; StructuredBuffer<S> p;",
             "p[1].value.value.value.x",
+        ),
+        (
+            "struct S { uint id; uint2 at; }; StructuredBuffer<Optional<Optional<S>>> p;",
+            "p[1].value.value.at.x",
+        ),
+        (
+            "struct S { uint id; uint2 at; }; StructuredBuffer<Optional<S*>> p;",
+            "p[1].value->at.x",
         ),
         (
             "struct S { Optional<uint2>* value; }; StructuredBuffer<S> p;",
@@ -2399,4 +2427,5 @@ float4 fsMain(VOut input, uniform Sampler2D image) : SV_Target
     );
 }
 
+mod stored;
 mod targets;

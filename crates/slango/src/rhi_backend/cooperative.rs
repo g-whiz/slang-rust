@@ -8,6 +8,7 @@ use slang_rhi::{
 use super::device::Device;
 use super::error::{Call, from_rhi};
 
+use crate::call::Subject;
 use crate::cooperative::{
     CREATE, CooperativeVectorMatrixLayout, CooperativeVectorSupport, LOAD, STORE,
 };
@@ -320,12 +321,13 @@ fn interpretation(scalar: ScalarType, packing: u32) -> Option<CooperativeVectorC
     }
 }
 
-/// Returns the rejection of a kernel of `layout` that uses cooperative
+/// Returns the rejection of `subject`, a kernel of `layout` that uses cooperative
 /// vectors in a way that `device` does not offer, before any call into
 /// slang-rhi creates it, or `None` for a kernel that the device can run.
 /// `code` is that of the kernel, when the load generated it.
 pub(super) fn rejection(
     device: &Device,
+    subject: Subject<'_>,
     layout: &KernelLayout,
     code: Option<&Code>,
 ) -> Result<Option<Rejection>> {
@@ -345,7 +347,7 @@ pub(super) fn rejection(
     };
     Ok(Some(Rejection {
         kind: ErrorKind::Unsupported,
-        detail: format!("the kernel `{}` {problem}", layout.name),
+        detail: format!("{subject} {problem}"),
         diagnostics: Diagnostics::default(),
     }))
 }

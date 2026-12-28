@@ -7,10 +7,12 @@ use slang_compiler::{
 
 use super::super::super::{
     Binding, KernelLayout, Messages, Numbers, Resource, Role, Scalar, UniformBlock, Usage,
-    UsageSource, Walk, global_pointer, link_program, render_entry, used_pointer, walk_program,
+    UsageSource, Walk, global_pointer, link_program, render_entry, stored_resource, used_pointer,
+    walk_program,
 };
 use super::{kernels, render, render_bindings};
 use crate::ErrorKind;
+use crate::layout::RayTracingStage;
 
 /// A kernel with every kind of parameter that the walk supports, among them
 /// structures and matrices whose layouts differ between targets, and a
@@ -1018,6 +1020,69 @@ void run() { numbers[0] = triples[0].x + rows[0].first.y + nested[0][0]; }
 }
 
 #[test]
+fn a_payload_with_a_hidden_size_is_no_parameter_that_a_program_sets() {
+    for ty in ["NativeString", "CoopVec<float, 4>"] {
+        let source = format!("[shader(\"miss\")]\nvoid run(inout {ty} payload) {{}}\n");
+        let (program, target) = link_in(Target::new(CompileTarget::Ptx), &source, None);
+        let role = Role::RayTracing(RayTracingStage::Miss);
+        let found = stored_resource(&program, target, 0, role, &"the miss entry point `run`");
+        assert_eq!(found.expect("the search"), None, "{ty}");
+    }
+}
+
+#[test]
+fn no_plain_value_covers_a_tensor_view() {
+    const FIELDS: &str = "float before; TensorView<float> view; float after;";
+    for (globals, path) in [
+        (
+            format!("struct Views {{ {FIELDS} }}; uniform Views views;"),
+            "views.",
+        ),
+        (
+            format!("struct Views {{ {FIELDS} }}; ConstantBuffer<Views> views;"),
+            "views.",
+        ),
+        (
+            format!("struct Views {{ {FIELDS} }}; ParameterBlock<Views> views;"),
+            "views.",
+        ),
+        (
+            "uniform float before; uniform TensorView<float> view; uniform float after;".to_owned(),
+            "",
+        ),
+    ] {
+        let source =
+            format!("{globals}\n[shader(\"compute\")]\n[numthreads(1, 1, 1)]\nvoid run() {{}}");
+        for target in [CompileTarget::Ptx, CompileTarget::CudaSource] {
+            let walked = walk_used_in(Target::new(target), &source);
+            let values: Vec<_> = walked
+                .iter()
+                .flat_map(|kernel| {
+                    kernel
+                        .bindings
+                        .iter()
+                        .filter_map(|binding| match &binding.resource {
+                            Resource::UniformBuffer(block) => Some(block),
+                            _ => None,
+                        })
+                        .chain(&kernel.immediates)
+                })
+                .flat_map(|block| &block.values)
+                .map(|value| (value.path.clone(), value.offset, value.size))
+                .collect();
+            assert_eq!(
+                values,
+                [
+                    (format!("{path}before"), 0, 4),
+                    (format!("{path}after"), 64, 4)
+                ],
+                "{globals}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_target_without_pointers_reports_a_refused_parameter_before_it_generates_code() {
     let usage = UsageSource::MetadataWithoutPointers;
     let source = |stage: &str| {
@@ -1203,9 +1268,11 @@ void run() { results[0] = sources[1][0]; }
 }
 
 /// An entry point of each kind that uses no pointer, in a module with a
-/// global one.
+/// global one and a buffer of handles, which can lead to the bindless heap.
 const UNUSED_POINTER: &str = r#"
+struct Held { DescriptorHandle<StructuredBuffer<float>> values; };
 uniform float* unused;
+StructuredBuffer<Held> held;
 RWStructuredBuffer<float4> results;
 
 [shader("compute")]
@@ -1270,6 +1337,34 @@ fn a_target_without_pointers_refuses_every_entry_point_that_declares_one_without
     }
     let layout = program.layout(target).expect("the layout").into_value();
     assert_eq!(global_pointer(layout).as_deref(), Some("unused"));
+}
+
+#[test]
+fn a_kernel_with_a_pointer_and_a_handle_generates_no_code_for_a_target_without_pointers() {
+    let (program, target) = link_in(
+        Target::new(CompileTarget::Dxil).profile("sm_6_6"),
+        r#"
+struct Held { DescriptorHandle<StructuredBuffer<float>> values; };
+StructuredBuffer<Held> held;
+RWStructuredBuffer<float> results;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void run(uniform float* numbers) { results[0] = numbers[0]; }
+"#,
+        None,
+    );
+    let (kernels, _) = walk_program(
+        &program,
+        target,
+        UsageSource::MetadataWithoutPointers,
+        |_, (_, _, code, pointer)| Ok((code.is_some(), pointer)),
+        |_, _, _| (),
+        None,
+        &Messages::default(),
+    )
+    .expect("the walk generates no code that could fail");
+    assert_eq!(kernels, [(false, Some("numbers".to_owned()))]);
 }
 
 #[test]

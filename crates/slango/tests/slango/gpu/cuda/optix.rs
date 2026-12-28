@@ -8,7 +8,7 @@ use slango::{
     RayTracingPipeline, Tlas, TlasOptions,
 };
 
-use crate::common::optix_device;
+use crate::common::{load, optix_device};
 use crate::gpu::link::ray_tracing::{TRACER, scene as linked_scene};
 use crate::gpu::link::{link, source};
 use crate::gpu::ray_tracing::pipeline::{
@@ -54,6 +54,37 @@ fn a_trace_on_optix_runs_each_record_at_its_position_in_the_shader_table() {
         return;
     };
     assert_each_record_runs(&scene);
+}
+
+#[test]
+fn an_entry_point_on_optix_with_a_resource_in_memory_is_refused_and_the_module_loads() {
+    let Some(device) = optix_device(
+        "gpu::cuda::optix::an_entry_point_on_optix_with_a_resource_in_memory_is_refused_and_the_module_loads",
+        NEEDS,
+    ) else {
+        return;
+    };
+    let module = load(
+        &device,
+        r#"
+struct Held { StructuredBuffer<float> values; };
+StructuredBuffer<Held> held;
+RWStructuredBuffer<float> results;
+
+[shader("raygeneration")]
+void rayGen() { results[0] = held[0].values[0]; }
+"#,
+    );
+    let error = RayTracingPipeline::builder(&module)
+        .ray_generation("rayGen")
+        .max_payload_size(4)
+        .max_attribute_size(8)
+        .build()
+        .expect_err("the entry point is refused");
+    assert_eq!(error.kind(), ErrorKind::UnsupportedParameter, "{error}");
+    let text = error.to_string();
+    let reason = "the parameter `held` of the ray generation entry point `rayGen` leads to memory that holds a structured buffer in the field `values` of the type `Held`";
+    assert!(text.contains(reason), "{text}");
 }
 
 #[test]

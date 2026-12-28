@@ -18,7 +18,7 @@ use crate::device::DeviceType;
 use crate::error::{self, Error, Operation, Result};
 use crate::format::{Format, TexelKind};
 use crate::guard;
-use crate::lookup::{AddressAt, ElementLayout, Pointee};
+use crate::lookup::{AddressAt, ElementLayout, Held, Pointee};
 use crate::owned::Owned;
 use crate::parameters::{ObjectRecord, Parameters, Record, Spot};
 use crate::ray_tracing::RayTracingPipelineFlags;
@@ -398,30 +398,24 @@ fn uniform_range(offset: ShaderOffset, len: usize) -> Range<usize> {
 /// `address`, the first value among them that holds an address, or `None`
 /// when they hold plain numbers only.
 fn check_plain(address: Option<AddressAt>) -> Result<()> {
-    let operation = Operation::SetData;
-    match address {
-        None => Ok(()),
-        Some(AddressAt {
-            offset,
-            pointee: Some(_),
-            ..
-        }) => Err(Error::invalid(
-            operation,
-            format!(
-                "the bytes cover the pointer at the offset {offset} of the object, which only the address of a buffer sets"
-            ),
-        )),
-        Some(AddressAt {
-            offset,
-            pointee: None,
-            ..
-        }) => Err(Error::invalid(
-            operation,
-            format!(
-                "the bytes cover the resource at the offset {offset} of the object, which only a binding sets"
-            ),
-        )),
-    }
+    let Some(AddressAt { offset, held, .. }) = address else {
+        return Ok(());
+    };
+    let covered = match held {
+        Held::Pointer(_) => format!(
+            "the pointer at the offset {offset} of the object, which only the address of a buffer sets"
+        ),
+        Held::Resource => {
+            format!("the resource at the offset {offset} of the object, which only a binding sets")
+        }
+        Held::Undescribed => format!(
+            "a value at the offset {offset} of the object that Slang does not describe and no call sets, so declare a buffer or a pointer instead"
+        ),
+    };
+    Err(Error::invalid(
+        Operation::SetData,
+        format!("the bytes cover {covered}"),
+    ))
 }
 
 /// The size in bytes of a pointer in the uniform data of a shader.
@@ -455,7 +449,7 @@ fn check_buffer_address(
     match address {
         Some(AddressAt {
             offset: at,
-            pointee: Some(pointee),
+            held: Held::Pointer(pointee),
             in_array: false,
         }) if offset.uniform_size == POINTER_SIZE
             && u32::try_from(at) == Ok(offset.uniform_offset) =>
@@ -474,8 +468,8 @@ fn check_buffer_address(
 
 /// Returns the address `byte_offset` bytes into a buffer of `size` bytes at
 /// `address`, which is 0 when slang-rhi has none for the buffer, after the
-/// checks that a value of `pointee` fits the rest of the buffer and that the
-/// result is a multiple of its alignment.
+/// checks that a value of `pointee` has a known size and fits the rest of the
+/// buffer and that the result is a multiple of its alignment.
 fn address_in_buffer(address: u64, size: u64, byte_offset: u64, pointee: Pointee) -> Result<u64> {
     let operation = Operation::SetBufferAddress;
     if address == 0 {
@@ -484,15 +478,17 @@ fn address_in_buffer(address: u64, size: u64, byte_offset: u64, pointee: Pointee
             "slang-rhi has no device address of the buffer",
         ));
     }
-    if byte_offset
-        .checked_add(pointee.size)
-        .is_none_or(|end| end > size)
-    {
+    let Some(value) = pointee.size else {
+        return Err(Error::unsupported(
+            operation,
+            "Slang does not know the size of the values of the pointer, because the length of an array in them is computed from a constant that the link gives",
+        ));
+    };
+    if byte_offset.checked_add(value).is_none_or(|end| end > size) {
         return Err(Error::invalid(
             operation,
             format!(
-                "a value of {} bytes at the byte offset {byte_offset} does not fit the {size} bytes of the buffer",
-                pointee.size
+                "a value of {value} bytes at the byte offset {byte_offset} does not fit the {size} bytes of the buffer"
             ),
         ));
     }
@@ -1130,10 +1126,14 @@ impl ShaderObject<'_> {
     /// get its object with [`ShaderObject::object`], and find and set its
     /// fields on that object.
     ///
-    /// The search for any field of a structure that inherits from another one
-    /// crashes the process inside Slang, also for a field that exists. The
-    /// [limits of the crate](crate#what-the-crate-does-not-cover) state what
-    /// works instead.
+    /// The parts of a `Tuple` and of an `Optional` have no name, so none of them is
+    /// found. Set such a parameter as a whole with [`ShaderObject::set_data`] at its
+    /// own offset.
+    ///
+    /// The base of a structure that inherits is a field with the name `$base`. Find
+    /// a field that `light` inherits as `light.$base.colour`, with one `$base` for
+    /// each level of inheritance. Without it, a name finds only the fields that the
+    /// structure declares itself, and the call fails for an inherited field.
     ///
     /// Use [`ShaderObject::find_offset`] for a parameter that a program may
     /// not declare.
@@ -1146,7 +1146,8 @@ impl ShaderObject<'_> {
     ///
     /// Returns an error of kind
     /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument) that
-    /// names the parameter when the object has none of that name, and an error
+    /// names the parameter when the object has none of that name, or when a structure
+    /// in the path inherits the field, with the path that finds it, and an error
     /// of kind [`ErrorKind::Failed`](crate::ErrorKind::Failed) when slang-rhi
     /// returns no layout for the object.
     pub fn offset_of(&self, name: &str) -> Result<ShaderOffset> {
@@ -1159,7 +1160,8 @@ impl ShaderObject<'_> {
     }
 
     /// Returns the offset of a parameter as [`ShaderObject::offset_of`] does,
-    /// or `None` when the object has no parameter of that name.
+    /// or `None` when the object has no parameter of that name, not even one that a
+    /// structure inherits.
     ///
     /// # Examples
     ///
@@ -1179,10 +1181,23 @@ impl ShaderObject<'_> {
     ///
     /// # Errors
     ///
-    /// Returns an error of kind [`ErrorKind::Failed`](crate::ErrorKind::Failed)
-    /// when slang-rhi returns no layout for the object.
+    /// Returns an error of kind
+    /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument) with the
+    /// path that finds the field when a structure in the path inherits it, and an
+    /// error of kind [`ErrorKind::Failed`](crate::ErrorKind::Failed) when slang-rhi
+    /// returns no layout for the object.
     pub fn find_offset(&self, name: &str) -> Result<Option<ShaderOffset>> {
-        Ok(self.element_layout(Operation::FindOffset)?.find_path(name))
+        let layout = self.element_layout(Operation::FindOffset)?;
+        let offset = layout.find_path(name);
+        if offset.is_none()
+            && let Some(path) = layout.inherited_path(name)
+        {
+            return Err(Error::invalid(
+                Operation::FindOffset,
+                format!("a structure inherits the field `{name}`, so find it as `{path}`"),
+            ));
+        }
+        Ok(offset)
     }
 
     /// Writes `data` into the uniform data of the object at the uniform
@@ -1194,15 +1209,23 @@ impl ShaderObject<'_> {
     /// start at the start of the parameter and fit its uniform data.
     ///
     /// The bytes cover no pointer, also not one inside a structure or an
-    /// array, because safe code could otherwise make a shader read and write
-    /// any address. Set a pointer with [`ShaderObject::set_buffer_address`],
+    /// array, because a program could otherwise make any shader with a pointer
+    /// read and write any address. Set a pointer with [`ShaderObject::set_buffer_address`],
     /// and set the other fields of its structure one by one, each by its
     /// path. The element of an array has no path, so a pointer in an array
     /// cannot be set.
     ///
+    /// The bytes also cover no structure without fields that takes uniform data,
+    /// because Slang shows a type of its own that holds an address so. Such a
+    /// parameter, for example a `TensorView` on CUDA, cannot be set. Declare a
+    /// buffer or a pointer instead.
+    ///
     /// The crate knows a pointer by the type that Slang reports for it. It
     /// does not recognize an address that a shader computes from an integer
-    /// parameter, or that a shader reads from the contents of a buffer.
+    /// parameter, or that a shader reads from the contents of a buffer. On the CPU
+    /// and on CUDA, the section
+    /// [CUDA and CPU devices](crate#cuda-and-cpu-devices) states who answers for
+    /// the accesses of a shader.
     ///
     /// # Examples
     ///
@@ -1216,9 +1239,9 @@ impl ShaderObject<'_> {
     /// data, such as a buffer, a `ConstantBuffer`, or a `ParameterBlock`,
     /// when the bytes are more than the uniform data of the parameter, when
     /// they end past the uniform data of the object, such as for an offset of
-    /// another object, or when they cover a pointer. It also returns that error
-    /// when they cover a `DescriptorHandle` in a program whose code reaches a
-    /// resource through any handle. Set such a handle with
+    /// another object, or when they cover a pointer or a structure without fields.
+    /// It also returns that error when they cover a `DescriptorHandle` in a program
+    /// whose code reaches a resource through any handle. Set such a handle with
     /// [`ShaderObject::set_descriptor_handle`]. Returns an error of kind
     /// [`ErrorKind::Failed`](crate::ErrorKind::Failed) when slang-rhi
     /// returns no layout for the object, and the error that slang-rhi reports
@@ -1320,11 +1343,13 @@ impl ShaderObject<'_> {
     /// address that is not a multiple of the alignment or leaves less than one
     /// value in the buffer. Returns an error of kind
     /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported) on a device
-    /// that offers no address of a buffer, as the next section states, and
-    /// when slang-rhi has no address for the buffer. Returns an error of kind
-    /// [`ErrorKind::Failed`](crate::ErrorKind::Failed) when slang-rhi returns
-    /// no layout for the object, and the error that slang-rhi reports for the
-    /// write.
+    /// that offers no address of a buffer, as the next section states, when
+    /// slang-rhi has no address for the buffer, and when Slang does not know the
+    /// size of a value, because the length of an array in it is computed from a
+    /// constant that the link gives, such as `Width * Width`. Returns an error
+    /// of kind [`ErrorKind::Failed`](crate::ErrorKind::Failed) when slang-rhi
+    /// returns no layout for the object, and the error that slang-rhi reports for
+    /// the write.
     ///
     /// # Platform support
     ///
@@ -1332,15 +1357,18 @@ impl ShaderObject<'_> {
     /// `bufferDeviceAddress`, on a CUDA device, and on the CPU device. It is
     /// unavailable on Direct3D 12, for which Slang compiles no pointers.
     ///
-    /// On CUDA, the compiled code lays out a vector, and a structure that
-    /// holds one, as the vector types of CUDA. The alignment and the size can
-    /// both be larger than those that Slang reports, which are the only ones
-    /// that the method checks. A `float4` has the alignment 16 instead of 4,
-    /// a structure of a `float3`, a `double`, and a `float4` has 48 bytes
-    /// instead of 40, and the code can write past the reported size of a
-    /// structure that holds a `half3`. A program gives such a pointer an
-    /// address with the larger alignment, in a buffer with room for the
-    /// larger size.
+    /// On CUDA, the compiled code aligns a vector of 2 or 4 numbers, and a
+    /// structure that holds one, to the size of the vector, up to 16 bytes. The
+    /// method checks only the alignment that Slang reports, which is that of one
+    /// number, so a `float4` has the alignment 16 in the code and 4 in the check.
+    /// A program gives such a pointer an address that is a multiple of the larger
+    /// one.
+    ///
+    /// On CUDA and on the CPU, the creation of a pipeline refuses a pointer to
+    /// values that the code reads from other places than Slang reports, so the
+    /// method checks the size that Slang reports. That size leaves out the padding
+    /// at the end of a structure, which a copy of the whole value also reads, so
+    /// leave room for the padding in the buffer.
     pub fn set_buffer_address(
         &mut self,
         offset: ShaderOffset,
@@ -2361,7 +2389,7 @@ pub(crate) mod tests {
     use crate::error::Operation;
     use crate::fake::{Event, FakeAccelerationStructure, FakeBuffer, FakeShaderObject, Log};
     use crate::format::{Format, TexelKind};
-    use crate::lookup::{AddressAt, Pointee};
+    use crate::lookup::{AddressAt, Held, Pointee};
     use crate::owned::Owned;
     use crate::parameters::{Parameters, Record};
     use crate::ray_tracing::RayTracingPipelineFlags;
@@ -2602,7 +2630,7 @@ pub(crate) mod tests {
     }
 
     const FLOAT: Pointee = Pointee {
-        size: 4,
+        size: Some(4),
         alignment: 4,
     };
 
@@ -2610,7 +2638,7 @@ pub(crate) mod tests {
     fn float_at(offset: usize) -> AddressAt {
         AddressAt {
             offset,
-            pointee: Some(FLOAT),
+            held: Held::Pointer(FLOAT),
             in_array: false,
         }
     }
@@ -2618,7 +2646,7 @@ pub(crate) mod tests {
     fn resource_at(offset: usize) -> AddressAt {
         AddressAt {
             offset,
-            pointee: None,
+            held: Held::Resource,
             in_array: false,
         }
     }
@@ -2639,11 +2667,19 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn check_plain_refuses_bytes_that_cover_a_pointer_or_a_resource() {
+    fn check_plain_refuses_bytes_that_cover_an_address_or_an_undescribed_value() {
         check_plain(None).expect("plain numbers");
+        let undescribed = AddressAt {
+            held: Held::Undescribed,
+            ..resource_at(16)
+        };
         for (address, reason) in [
             (float_at(24), "cover the pointer at the offset 24"),
             (resource_at(8), "cover the resource at the offset 8"),
+            (
+                undescribed,
+                "at the offset 16 of the object that Slang does not describe and no call sets, so declare a buffer or a pointer instead",
+            ),
         ] {
             let error = check_plain(Some(address)).expect_err(reason);
             assert_eq!(error.kind(), ErrorKind::InvalidArgument);
@@ -2731,7 +2767,7 @@ pub(crate) mod tests {
             );
         }
         let vector = Pointee {
-            size: 12,
+            size: Some(12),
             alignment: 4,
         };
         assert_eq!(place(4, vector).expect("a float3 fits"), 0x1_0004);
@@ -2771,6 +2807,16 @@ pub(crate) mod tests {
         assert_eq!(error.kind(), ErrorKind::InvalidArgument);
         let error = address_in_buffer(0, 16, 0, FLOAT).expect_err("no address");
         assert_eq!(error.kind(), ErrorKind::Unsupported);
+        let unknown = Pointee {
+            size: None,
+            ..FLOAT
+        };
+        let error = place(0, unknown).expect_err("no size");
+        assert_eq!(error.kind(), ErrorKind::Unsupported);
+        assert!(
+            error.to_string().contains("does not know the size"),
+            "{error}"
+        );
     }
 
     #[test]

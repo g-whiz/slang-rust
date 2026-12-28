@@ -562,7 +562,10 @@ impl<'a> FunctionCall<'a> {
     ///   wgpu rejects that kernel, such as for a construct in the function
     ///   that naga, the shader translator inside wgpu, does not know.
     /// - [`ErrorKind::UnsupportedParameter`] when the function uses a global
-    ///   parameter of a type that no kernel of this crate can have.
+    ///   parameter of a type that no kernel of this crate can have, or when, on
+    ///   a CUDA or CPU device, a global parameter of its module leads to a
+    ///   resource in memory, as [`Module::kernel`](crate::Module::kernel)
+    ///   describes.
     /// - [`ErrorKind::Unsupported`] when the function uses a global
     ///   `RaytracingAccelerationStructure`, which a call cannot bind, or uses
     ///   cooperative vectors in a way that
@@ -977,7 +980,7 @@ impl<'a> FunctionCall<'a> {
         let subject = Subject::Function(&signature.name);
         let (layout, inner) = module
             .inner
-            .generated_kernel(device, key.mode, name, &text)
+            .generated_kernel(device, key, name, &text)
             .map_err(|error| {
                 error.during(
                     subject.operation(),

@@ -4,11 +4,12 @@ use std::ptr::NonNull;
 
 use slang_compiler::reflection::{
     LayoutSize, ResourceAccess, ResourceBaseShape, ScalarType, Type, TypeKind, TypeLayout,
-    VariableLayout,
 };
 use slang_compiler::{BindingIndex, BindingSpace, Metadata, ParameterCategory};
 
-use super::{Access, ElementType, HandleType, Position, Walk, declared_type, location_of};
+use super::{
+    Access, ElementType, HandleType, Position, Walk, declared_type, location_of, optional_value,
+};
 use crate::__private::slang_buffer_handle;
 use crate::error::{Error, Result};
 
@@ -118,7 +119,7 @@ pub(super) struct Unchecked {
 }
 
 /// What a value that can hide a handle is, for the message of its refusal.
-const HIDDEN: &str = "a descriptor handle where slango cannot check it, such as in a `Tuple`, where a `uint2` counts as a handle, in an `Optional` or an interface, or behind a pointer";
+const HIDDEN: &str = "a descriptor handle where slango cannot check it, such as in a `Tuple` or as a type that a link gives, where a `uint2` counts as a handle, in an `Optional` or an interface, or behind a pointer";
 
 /// Returns whether a value with the layout `layout` and the declared type
 /// `declared` can lead to a handle that no call can check, where the walk
@@ -128,7 +129,9 @@ const HIDDEN: &str = "a descriptor handle where slango cannot check it, such as 
 /// crate has nothing to check. Slang gives the fields of a `Tuple` no declared
 /// type, and lays a handle in one out as the numbers that represent it. It does
 /// the same for an `Optional`, whose type names the type of its value, so a
-/// `uint2` in an `Optional` is no handle. A value of a kind whose contents
+/// `uint2` in an `Optional` is no handle. A type parameter or an `extern` type,
+/// for which a link gives a handle or numbers, does not tell the two apart either.
+/// A value of a kind whose contents
 /// Slang does not describe, such as an interface, counts as one that can hold a
 /// handle.
 ///
@@ -146,17 +149,14 @@ fn can_hide_handle(
         return Ok(!is_shown);
     }
     if let Some(declared) = declared
-        && let Some(value) = declared.optional_value().map_err(Error::compile)?
+        && let Some((layout, value)) = optional_value(layout, declared)?
     {
-        let laid_out = layout.field_layouts().next();
-        return match laid_out.and_then(VariableLayout::type_layout) {
-            Some(layout) => can_hide_handle(layout, Some(value), false, met),
-            None => type_can_hide_handle(value, met),
-        };
+        return can_hide_handle(layout, Some(value), false, met);
     }
     match layout.kind().map_err(Error::compile)? {
         TypeKind::Scalar | TypeKind::Vector | TypeKind::Matrix | TypeKind::Enum => {
-            Ok(declared.is_none() && layout.ty().is_none_or(Type::represents_descriptor_handle))
+            Ok(!declares_numbers(declared)?
+                && layout.ty().is_none_or(Type::represents_descriptor_handle))
         }
         TypeKind::Pointer => {
             let pointee = match layout.ty() {
@@ -197,6 +197,19 @@ fn can_hide_handle(
         }
         _ => Ok(true),
     }
+}
+
+/// Returns whether the declared type `declared` is one of numbers, and not
+/// missing or one that a link replaces.
+fn declares_numbers(declared: Option<Type<'_>>) -> Result<bool> {
+    let kind = declared
+        .map(Type::kind)
+        .transpose()
+        .map_err(Error::compile)?;
+    Ok(matches!(
+        kind,
+        Some(TypeKind::Scalar | TypeKind::Vector | TypeKind::Matrix | TypeKind::Enum)
+    ))
 }
 
 impl Walk<'_> {

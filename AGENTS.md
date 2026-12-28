@@ -122,7 +122,7 @@ After M18, the recorded Slang moved to `2026.23.1`, and the answers to the revie
 The crates document the defects of other projects and do not guard against them, apart from the exceptions that the owner approved. Section 3.1 of `docs/design/slang-rhi.md` records those exceptions with their reasons. Three lists record the defects:
 
 - The defects of Slang are the rows KB of Section 3.12 of `docs/design/slang-compiler.md`.
-- The defects of slang-rhi are the rows RKB of Section 3.1 of `docs/design/slang-rhi.md`, and those of the Windows Advanced Rasterization Platform (WARP) are the rows WKB of its Section 3.1.1.
+- The defects of slang-rhi are the rows RKB of Section 3.1 of `docs/design/slang-rhi.md`, and those of the platform under it, such as the Windows Advanced Rasterization Platform (WARP) and the NVIDIA driver, are the rows WKB of its Section 3.1.1.
 - The defects of naga, the shader translator of wgpu, are the entries NKB of Section 3.5 of `docs/design/slango.md`.
 
 `docs/upstream-reports.md` says which of them are reported and holds the drafts. The fix for NKB-4 and NKB-6 is the draft pull request <https://github.com/gfx-rs/wgpu/pull/11561>. The owner edits it and marks it ready, and no agent does either.

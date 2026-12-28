@@ -164,6 +164,28 @@ fn with_ray_tracing(
     None
 }
 
+/// Returns the parameter that each run on the default adapter leaves out of a shader
+/// with the constant buffer `constants` and the global uniform `whole`, or `None` for
+/// a run of the full shader, and prints the reason when no run has both.
+pub(crate) fn left_out_parameters() -> &'static [Option<&'static str>] {
+    if cfg!(all(feature = "rhi", target_os = "windows")) {
+        println!(
+            "skipped: the run with both parameters, because slang-rhi fails to create the pipeline of a shader with a constant buffer and a global uniform on Direct3D 12"
+        );
+        return &[Some("whole"), Some("constants")];
+    }
+    &[None]
+}
+
+/// Returns the shader `source` without the lines that name `parameter`.
+pub(crate) fn without_parameter(source: &str, parameter: Option<&str>) -> String {
+    source
+        .lines()
+        .filter(|line| parameter.is_none_or(|name| !line.contains(name)))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Creates the device of the tests on the default adapter for the test of
 /// bindless resources `test`, or prints the line of a skip and returns `None`
 /// when the device offers none.

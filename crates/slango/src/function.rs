@@ -11,6 +11,7 @@ use slang_compiler::reflection::{
 use slang_compiler::{LinkedProgram, TargetIndex};
 
 use crate::Device;
+use crate::call::Subject;
 use crate::error::{Error, ErrorKind, Result};
 use crate::layout::{self, Messages, Scalar, UsageSource, WalkedKernel};
 use crate::module::Module;
@@ -22,6 +23,7 @@ mod shape;
 
 pub(crate) use cache::Cache;
 pub use call::FunctionCall;
+pub(crate) use generate::Key;
 pub(crate) use shape::Grid;
 
 pub(crate) const FIND: &str = "find a function";
@@ -368,18 +370,12 @@ impl Generated {
 
     /// Returns the walk of the generated kernel, the usage of whose bindings
     /// comes from `usage`, or the error of a kernel that no call can give its
-    /// arguments.
-    pub(crate) fn walk(&self, usage: UsageSource) -> Result<WalkedKernel> {
-        let (kernels, _) = layout::walk_program(
-            &self.program,
-            self.target,
-            usage,
-            |_, walked| Ok(walked),
-            |_, _, _| (),
-            None,
-            &Messages::default(),
-        )?;
-        let walked = kernels.into_iter().next().ok_or_else(|| {
+    /// arguments. A message names the kernel as `subject`, the function that it
+    /// calls.
+    pub(crate) fn walk(&self, usage: UsageSource, subject: Subject<'_>) -> Result<WalkedKernel> {
+        let subject = subject.to_string();
+        let walked = layout::walk_generated(&self.program, self.target, usage, &subject)?;
+        let walked = walked.ok_or_else(|| {
             Error::new(ErrorKind::Compile, READ_GENERATED).with_detail(
                 "Slang reports no compute entry point for the generated module".to_owned(),
             )

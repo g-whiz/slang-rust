@@ -238,11 +238,58 @@ pub(super) fn check_refusals(device: &Device) {
     }
 }
 
+/// A kernel with a pointer to a structure whose size Slang does not know,
+/// because the length of an array in it is a product with a constant of the
+/// link. It does not use the pointer.
+#[cfg(any(not(windows), feature = "cpu", feature = "cuda"))]
+const UNKNOWN_SIZE: &str = r#"
+extern static const int Width = 4;
+struct Layer { float weights[Width * Width]; float bias; };
+uniform Layer* layer;
+RWStructuredBuffer<float> results;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void computeMain(uint3 thread : SV_DispatchThreadID) { results[0] = 1.0; }
+"#;
+
+/// Checks that `ShaderObject::set_buffer_address` refuses the pointer of
+/// [`UNKNOWN_SIZE`], also with a buffer that has room for a value.
+#[cfg(any(not(windows), feature = "cpu", feature = "cuda"))]
+pub(super) fn check_unknown_size(device: &Device) {
+    let pipeline = pipeline_entry(device, "unknown_size", UNKNOWN_SIZE, "computeMain");
+    let values = float_buffer(device, &[0.0; 32]);
+    let mut encoder = device
+        .queue()
+        .expect("the device has a queue")
+        .create_command_encoder()
+        .expect("slang-rhi creates an encoder");
+    let mut refused = None;
+    let bound = encoder.compute_pass(|pass| {
+        pass.bind_pipeline(&pipeline, |root| {
+            let place = root.offset_of("layer")?;
+            let set = root.set_buffer_address(place, &values, 0);
+            refused = set
+                .as_ref()
+                .err()
+                .map(|error| (error.kind(), error.operation(), error.to_string()));
+            set
+        })
+    });
+    bound.expect_err("the bind passes the error of its closure on");
+    let (kind, operation, text) = refused.expect("the size of a value is unknown");
+    assert_eq!(kind, ErrorKind::Unsupported, "{text}");
+    assert_eq!(operation, Operation::SetBufferAddress);
+    assert!(text.contains("does not know the size"), "{text}");
+}
+
 #[cfg(not(windows))]
 #[test]
 fn a_program_sets_a_pointer_only_with_the_address_of_a_buffer_that_suits_it() {
     let (options, messages) = options(true);
-    check_refusals(&open(&options));
+    let device = open(&options);
+    check_refusals(&device);
+    check_unknown_size(&device);
     assert_eq!(messages.errors(), []);
 }
 

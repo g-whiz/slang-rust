@@ -52,10 +52,11 @@ const LINK: &str = "link Slang modules";
 /// replace each `extern` symbol of the program. Through `import` and
 /// `#include`, Slang reads any file that the process can read, and some inputs
 /// crash the process. With the feature `rhi`, no access to a buffer or an array
-/// is checked against its bounds. On a device of the type `DeviceType::Cpu`, a
-/// module runs as native code in the process and can do everything that the
-/// program can. A program that accepts modules from others warns its user, or
-/// loads and links them in a process of their own.
+/// is checked against its bounds. On a device of the type `DeviceType::Cpu` or
+/// `DeviceType::Cuda`, a module runs like native code, as [Trust in shaders on
+/// the CPU and CUDA](crate#trust-in-shaders-on-the-cpu-and-cuda) states. A
+/// program that accepts modules from others warns its user, or loads and links
+/// them in a process of their own.
 ///
 /// Cloning a session is cheap and returns another handle to the same session.
 /// A session keeps its [`Device`] alive.

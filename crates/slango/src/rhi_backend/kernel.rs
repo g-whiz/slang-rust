@@ -158,20 +158,20 @@ fn mismatch(subject: Subject<'_>, text: &str) -> Error {
 
 impl Kernel {
     /// Creates the compute pipeline of `linked`, a program of the session
-    /// `compile` whose one entry point is the kernel of `layout`.
+    /// `compile` whose one entry point is the kernel of `layout`, which a
+    /// message names as `subject`.
     pub(crate) fn from_program(
         device: &Device,
         compile: &CompileSession,
         linked: &LinkedProgram,
         layout: &KernelLayout,
         places: &[Place],
+        subject: Subject<'_>,
     ) -> Result<Self> {
-        check_addressable(layout, places)?;
-        let name = layout.name.as_str();
+        check_addressable(layout, places, subject)?;
         let failed = |error| {
-            from_rhi(LOAD, Call::Other, error).with_detail(format!(
-                "slang-rhi cannot create the pipeline of the kernel `{name}`"
-            ))
+            from_rhi(LOAD, Call::Other, error)
+                .with_detail(format!("slang-rhi cannot create the pipeline of {subject}"))
         };
         let program = compile.create_shader_program(linked).map_err(failed)?;
         let pipeline = device
@@ -327,14 +327,13 @@ pub(super) fn submit_work(
     device.queue().submit([commands]).map_err(rejected)
 }
 
-/// Refuses a kernel of `layout`, whose bindings sit at `places`, that uses a
-/// parameter that a call does not set, as [`unaddressable`] finds it.
-fn check_addressable(layout: &KernelLayout, places: &[Place]) -> Result<()> {
-    let name = layout.name.as_str();
+/// Refuses `subject`, a kernel of `layout`, whose bindings sit at `places`, that
+/// uses a parameter that a call does not set, as [`unaddressable`] finds it.
+fn check_addressable(layout: &KernelLayout, places: &[Place], subject: Subject<'_>) -> Result<()> {
     match unaddressable(layout.bindings.iter().zip(places)) {
         Some((path, what)) => Err(Error::new(ErrorKind::UnsupportedParameter, LOAD)
             .with_detail(format!(
-                "the parameter `{path}` of the kernel `{name}` is {what}, which slango with the feature `rhi` does not support"
+                "the parameter `{path}` of {subject} is {what}, which slango with the feature `rhi` does not support"
             ))),
         None => Ok(()),
     }

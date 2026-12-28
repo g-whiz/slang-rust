@@ -3,13 +3,15 @@ use std::hash::{Hash, Hasher};
 use std::ptr::NonNull;
 
 use slang_compiler_sys::{
-    SlangReflectionDecl, spReflectionDecl_getKind, spReflectionDecl_getParent,
+    SlangReflectionDecl, spReflectionDecl_getKind, spReflectionDecl_getName,
+    spReflectionDecl_getParent,
 };
 
 use super::DeclKind;
-use crate::error::Result;
+use crate::error::{Operation, Result};
 use crate::guard;
 use crate::session::Session;
+use crate::strings::borrowed_str;
 
 /// A declaration of Slang code, such as a function, a structure, or a whole
 /// module, with the declaration that it sits in.
@@ -125,6 +127,25 @@ impl<'a> Decl<'a> {
         });
         // SAFETY: Slang returned a declaration of the same session.
         unsafe { Self::from_output(raw, self.session) }
+    }
+
+    /// Returns the name of the declaration, or `None` when it has none.
+    pub(super) fn name(self) -> Result<Option<&'a str>> {
+        let raw = guard::call("Decl::name", || {
+            // SAFETY: as for `parent`.
+            unsafe {
+                guard::abort_on_exception("spReflectionDecl_getName", || {
+                    #[expect(
+                        ffi_unwind_calls,
+                        reason = "Slang is C++, and the call runs inside the abort of an escaping exception"
+                    )]
+                    spReflectionDecl_getName(self.raw.as_ptr())
+                })
+            }
+        });
+        // SAFETY: the name is in the name pool of the global session, which
+        // the session keeps alive for `'a`.
+        unsafe { borrowed_str(raw, Operation::Reflect, "the name of a declaration") }
     }
 
     /// Returns the kind of the declaration.

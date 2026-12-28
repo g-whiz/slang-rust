@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use super::{OwnedSource, rejection};
+use crate::call::Subject;
 use crate::error::ErrorKind;
 use crate::layout::{Access, Binding, ElementType, KernelLayout, Resource, Scalar, Source, Usage};
 use crate::texture::{TexelKind, TextureShape, TextureType};
@@ -39,17 +40,24 @@ fn a_kernel_is_rejected_for_the_storage_buffers_that_it_uses_over_the_limit() {
         immediates: None,
         structures: Vec::new(),
     };
-    assert_eq!(rejection(&layout, false, 2), None);
-    let refused = rejection(&layout, false, 1).expect("the kernel uses two buffers");
+    let subject = Subject::Kernel("sum");
+    assert_eq!(rejection(subject, &layout, false, 2), None);
+    let refused = rejection(subject, &layout, false, 1).expect("the kernel uses two buffers");
     assert_eq!(refused.kind, ErrorKind::InvalidArgument);
     assert_eq!(
         refused.detail,
         "the kernel `sum` uses 2 storage buffers, and the device allows 1"
     );
+    let called = Subject::Function("weigh");
+    let refused = rejection(called, &layout, false, 1).expect("the kernel uses two buffers");
+    assert_eq!(
+        refused.detail,
+        "the function `weigh` uses 2 storage buffers, and the device allows 1"
+    );
     layout
         .bindings
         .push(binding(4, Usage::Used, Resource::AccelerationStructure));
-    let refused = rejection(&layout, false, 1).expect("wgpu traces no rays");
+    let refused = rejection(subject, &layout, false, 1).expect("wgpu traces no rays");
     assert_eq!(refused.kind, ErrorKind::Unsupported);
     let written = Resource::Texture(TextureType {
         shape: TextureShape::D2,
@@ -60,9 +68,9 @@ fn a_kernel_is_rejected_for_the_storage_buffers_that_it_uses_over_the_limit() {
     layout
         .bindings
         .push(binding(1, Usage::Unused, written.clone()));
-    assert_eq!(rejection(&layout, false, 1), None);
+    assert_eq!(rejection(subject, &layout, false, 1), None);
     layout.bindings.push(binding(2, Usage::Used, written));
-    let refused = rejection(&layout, false, 1).expect("wgpu has no such texture");
+    let refused = rejection(subject, &layout, false, 1).expect("wgpu has no such texture");
     assert_eq!(refused.kind, ErrorKind::Unsupported);
 }
 

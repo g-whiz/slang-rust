@@ -22,7 +22,7 @@ use slang_compiler_sys::{
     spReflectionTypeLayout_getBindingRangeLeafVariable, spReflectionTypeLayout_getBindingRangeType,
     spReflectionTypeLayout_getFieldBindingRangeOffset, spReflectionTypeLayout_getKind,
     spReflectionVariable_GetName, spReflectionVariableLayout_GetOffset,
-    spReflectionVariableLayout_GetTypeLayout,
+    spReflectionVariableLayout_GetTypeLayout, spReflectionVariableLayout_GetVariable,
 };
 
 use crate::format::TexelKind;
@@ -30,6 +30,9 @@ use crate::guard;
 use crate::owned::Owned;
 use crate::shader_object::{BindingRange, RangeKind, ShaderOffset, TextureType};
 use crate::texture::TextureDimension;
+
+/// The name that Slang gives the base of a structure that inherits.
+const BASE: &str = "$base";
 
 /// The element type layout of a shader object, which Slang's reflection
 /// describes, read only through the reflection functions of Slang.
@@ -72,16 +75,68 @@ impl ElementLayout {
         Some(offset)
     }
 
+    /// Returns the path that finds the field that `path` leaves out the name `$base`
+    /// for, or `None` when `path` names no field that a structure inherits.
+    pub(crate) fn inherited_path(self, path: &str) -> Option<String> {
+        let mut found = Vec::new();
+        let mut layout = self;
+        let mut is_inherited = false;
+        for name in path.split('.') {
+            layout = loop {
+                if let Some((_, inner)) = layout.find_field(name) {
+                    break inner;
+                }
+                layout = layout.find_field(BASE)?.1;
+                found.push(BASE);
+                is_inherited = true;
+            };
+            found.push(name);
+        }
+        is_inherited.then(|| found.join("."))
+    }
+
     /// Finds a field of the layout by its name, as the shader cursor of
     /// slang-rhi finds a field of a structure, with the size of its uniform
     /// data, the number of its binding ranges, and its layout, or returns
     /// `None` when the layout is not a structure or has no field of that name,
     /// or when a number of the field does not fit a `u32`.
     fn find_field(self, name: &str) -> Option<(ShaderOffset, Self)> {
-        let raw = self.raw.as_ptr();
         if self.kind() != SlangTypeKind::SLANG_TYPE_KIND_STRUCT {
             return None;
         }
+        let index = self.field_index(name)?;
+        let (uniform_offset, field_type) = self.field(index)?;
+        let binding_range = self.field_binding_range(index)?;
+        let offset = ShaderOffset::new(
+            u32::try_from(uniform_offset).ok()?,
+            u32::try_from(field_type.uniform_size()).ok()?,
+            u32::try_from(binding_range).ok()?,
+            u32::try_from(field_type.binding_range_count()).ok()?,
+        )
+        .array(field_type.kind() == SlangTypeKind::SLANG_TYPE_KIND_ARRAY);
+        Some((offset, field_type))
+    }
+
+    /// Returns the index of the field named `name` of the layout, which is a
+    /// structure, or `None` when no field has that name.
+    ///
+    /// Slang reads the variable of every field up to the one that it finds, and it
+    /// crashes at a part of a `Tuple`, which has none, and at the base of a structure
+    /// that inherits, which is no variable and has the name `$base`. The layout of an
+    /// `Optional` can be that of a `Tuple`. The names of such a layout are compared
+    /// here.
+    fn field_index(self, name: &str) -> Option<u32> {
+        let mut names =
+            (0..self.field_count()).map(|index| self.field_variable(index).and_then(variable_name));
+        if names
+            .clone()
+            .any(|found| found.is_none_or(|found| found.to_bytes() == BASE.as_bytes()))
+        {
+            let index = names
+                .position(|found| found.is_some_and(|found| found.to_bytes() == name.as_bytes()))?;
+            return u32::try_from(index).ok();
+        }
+        let raw = self.raw.as_ptr();
         let range = name.as_bytes().as_ptr_range();
         let index = guard::call("spReflectionTypeLayout_findFieldIndexByName", || {
             // SAFETY: `raw` is live, and the two pointers delimit the bytes
@@ -99,17 +154,39 @@ impl ElementLayout {
                 )
             }
         });
-        let index = u32::try_from(index).ok()?;
-        let (uniform_offset, field_type) = self.field(index)?;
-        let binding_range = self.field_binding_range(index)?;
-        let offset = ShaderOffset::new(
-            u32::try_from(uniform_offset).ok()?,
-            u32::try_from(field_type.uniform_size()).ok()?,
-            u32::try_from(binding_range).ok()?,
-            u32::try_from(field_type.binding_range_count()).ok()?,
-        )
-        .array(field_type.kind() == SlangTypeKind::SLANG_TYPE_KIND_ARRAY);
-        Some((offset, field_type))
+        u32::try_from(index).ok()
+    }
+
+    /// Returns the variable of the field at `index`, which is below the number of
+    /// fields, or `None` for a field that no variable declares.
+    fn field_variable(self, index: u32) -> Option<NonNull<SlangReflectionVariable>> {
+        let raw = self.raw.as_ptr();
+        let field = guard::call("spReflectionTypeLayout_GetFieldByIndex", || {
+            // SAFETY: `raw` is live, and the caller passes an index below the count
+            // of fields that Slang reported for it.
+            unsafe {
+                #[expect(
+                    ffi_unwind_calls,
+                    reason = "Slang is C++, and the call runs inside the abort of an escaping exception"
+                )]
+                spReflectionTypeLayout_GetFieldByIndex(raw, index)
+            }
+        });
+        let field = NonNull::new(field)?;
+        NonNull::new(guard::call(
+            "spReflectionVariableLayout_GetVariable",
+            || {
+                // SAFETY: `field` is a non-null variable layout that the live type
+                // layout owns.
+                unsafe {
+                    #[expect(
+                        ffi_unwind_calls,
+                        reason = "Slang is C++, and the call runs inside the abort of an escaping exception"
+                    )]
+                    spReflectionVariableLayout_GetVariable(field.as_ptr())
+                }
+            },
+        ))
     }
 
     /// Returns the index of the first binding range of the field at `index`,
@@ -278,7 +355,9 @@ impl ElementLayout {
     /// and a structure or an array of them counts as such a value. A pointer
     /// is one on every device that has pointers, and so is a resource on a
     /// device that keeps the address of a buffer in the uniform data, such
-    /// as CUDA and the CPU.
+    /// as CUDA and the CPU. A structure without fields that takes uniform data
+    /// counts too, because Slang shows a type of its own that holds an address
+    /// so, such as a `TensorView`.
     pub(crate) fn address_in(self, range: Range<usize>) -> Option<AddressAt> {
         let range = range.start..range.end.min(self.uniform_size());
         if range.is_empty() {
@@ -289,6 +368,11 @@ impl ElementLayout {
             | SlangTypeKind::SLANG_TYPE_KIND_VECTOR
             | SlangTypeKind::SLANG_TYPE_KIND_MATRIX
             | SlangTypeKind::SLANG_TYPE_KIND_ENUM => None,
+            SlangTypeKind::SLANG_TYPE_KIND_STRUCT if self.field_count() == 0 => Some(AddressAt {
+                offset: 0,
+                held: Held::Undescribed,
+                in_array: false,
+            }),
             SlangTypeKind::SLANG_TYPE_KIND_STRUCT => (0..self.field_count()).find_map(|index| {
                 let (offset, field) = self.field(index)?;
                 let start = range.start.saturating_sub(offset);
@@ -299,7 +383,7 @@ impl ElementLayout {
                 let Some(element) = self.element() else {
                     return Some(AddressAt {
                         offset: 0,
-                        pointee: None,
+                        held: Held::Resource,
                         in_array: false,
                     });
                 };
@@ -315,12 +399,12 @@ impl ElementLayout {
             }
             SlangTypeKind::SLANG_TYPE_KIND_POINTER => Some(AddressAt {
                 offset: 0,
-                pointee: Some(self.pointee()),
+                held: Held::Pointer(self.pointee()),
                 in_array: false,
             }),
             _ => Some(AddressAt {
                 offset: 0,
-                pointee: None,
+                held: Held::Resource,
                 in_array: false,
             }),
         }
@@ -329,7 +413,7 @@ impl ElementLayout {
     /// Returns what a place in a buffer has to offer for the values that the
     /// pointer of the layout points to.
     fn pointee(self) -> Pointee {
-        self.element().map_or(Pointee::UNKNOWN, |element| {
+        self.element().map_or(Pointee::UNSIZED, |element| {
             Pointee::new(element.uniform_size(), element.uniform_alignment())
         })
     }
@@ -619,15 +703,24 @@ impl UniformPlace {
     }
 }
 
+/// What a value in the uniform data of a shader object holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Held {
+    /// The address of the values that it points to.
+    Pointer(Pointee),
+    /// An address or a handle that a binding sets, such as that of a resource.
+    Resource,
+    /// Something that Slang does not describe, in a structure without fields.
+    Undescribed,
+}
+
 /// A value in the uniform data of a shader object that holds an address or a
 /// handle of the device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct AddressAt {
     /// The byte offset of the value.
     pub(crate) offset: usize,
-    /// What the value points to when it is a pointer, or `None` for another
-    /// value, such as a resource.
-    pub(crate) pointee: Option<Pointee>,
+    pub(crate) held: Held,
     /// Whether the value is in an element of an array.
     pub(crate) in_array: bool,
 }
@@ -647,30 +740,42 @@ impl AddressAt {
 /// to, neither of which is 0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Pointee {
-    pub(crate) size: u64,
+    /// The size, or `None` when it depends on a length that Slang cannot
+    /// compute, such as a product of constants of the link.
+    pub(crate) size: Option<u64>,
     pub(crate) alignment: u64,
 }
 
 impl Pointee {
-    /// The size and the alignment for values whose layout Slang does not
-    /// know, such as those of a `void*`: those of a vector of four 32-bit
-    /// numbers, the largest vector of such numbers.
-    const UNKNOWN: Self = Self {
-        size: 16,
+    /// The size and the alignment for values without a size of their own, such
+    /// as those of a `void*`: those of a vector of four 32-bit numbers, the
+    /// largest vector of such numbers.
+    const UNSIZED: Self = Self {
+        size: Some(16),
         alignment: 16,
     };
 
     /// Returns the size and the alignment that Slang reports, or
-    /// [`Pointee::UNKNOWN`] when `size` is 0 or one of the values with which
-    /// Slang marks an unknown size, or when `alignment` is not positive.
+    /// [`Pointee::UNSIZED`] when `size` is 0 or the value with which Slang marks
+    /// a size without an end, or when `alignment` is not positive. The value with
+    /// which Slang marks a size that it does not know gives no size.
     fn new(size: usize, alignment: i32) -> Self {
-        let unknown = [0, SLANG_UNBOUNDED_SIZE, SLANG_UNKNOWN_SIZE];
+        if size == SLANG_UNKNOWN_SIZE {
+            return Self {
+                size: None,
+                ..Self::UNSIZED
+            };
+        }
         match (u64::try_from(size), u64::try_from(alignment)) {
-            (Ok(bytes), Ok(alignment)) if !unknown.contains(&size) && alignment > 0 => Self {
-                size: bytes,
-                alignment,
-            },
-            _ => Self::UNKNOWN,
+            (Ok(bytes), Ok(alignment))
+                if ![0, SLANG_UNBOUNDED_SIZE].contains(&size) && alignment > 0 =>
+            {
+                Self {
+                    size: Some(bytes),
+                    alignment,
+                }
+            }
+            _ => Self::UNSIZED,
         }
     }
 }
@@ -1032,22 +1137,22 @@ mod tests {
     };
 
     #[test]
-    fn a_pointee_has_the_reported_layout_or_that_of_a_vector_when_slang_knows_none() {
-        let pointee = |size, alignment| Pointee { size, alignment };
+    fn a_pointee_has_the_reported_layout_or_that_of_a_vector_when_it_has_no_size() {
+        let pointee = |size, alignment| Pointee {
+            size: Some(size),
+            alignment,
+        };
         assert_eq!(Pointee::new(40, 8), pointee(40, 8));
         assert_eq!(Pointee::new(1, 1), pointee(1, 1));
-        for (size, alignment) in [
-            (0, 1),
-            (SLANG_UNBOUNDED_SIZE, 4),
-            (SLANG_UNKNOWN_SIZE, 4),
-            (4, 0),
-            (4, -1),
-        ] {
+        for (size, alignment) in [(0, 1), (SLANG_UNBOUNDED_SIZE, 4), (4, 0), (4, -1)] {
             assert_eq!(
                 Pointee::new(size, alignment),
                 pointee(16, 16),
                 "{size} {alignment}"
             );
+        }
+        for alignment in [4, 0] {
+            assert_eq!(Pointee::new(SLANG_UNKNOWN_SIZE, alignment).size, None);
         }
     }
 
@@ -1306,5 +1411,115 @@ mod tests {
         assert!(is_comparison_sampler(Some(c"SamplerComparisonState")));
         assert!(!is_comparison_sampler(Some(c"SamplerState")));
         assert!(!is_comparison_sampler(None));
+    }
+
+    #[cfg(not(miri))]
+    mod ffi {
+        use std::ops::Range;
+
+        use slang_compiler::reflection::VariableLayout;
+        use slang_compiler::{CompileTarget, Component, GlobalSession, Session, Target};
+
+        use crate::lookup::{AddressAt, ElementLayout, Held};
+
+        /// Returns the first address in the bytes `range` of the global parameters
+        /// that `declaration` declares, for the target `target`.
+        fn address_in(
+            target: CompileTarget,
+            declaration: &str,
+            range: Range<usize>,
+        ) -> Option<AddressAt> {
+            with_globals(target, declaration, |layout| layout.address_in(range))
+        }
+
+        /// Returns what `read` gives for the layout of the global parameters that
+        /// `declaration` declares, for the target `target`.
+        fn with_globals<T>(
+            target: CompileTarget,
+            declaration: &str,
+            read: impl FnOnce(ElementLayout) -> T,
+        ) -> T {
+            let global = GlobalSession::new().expect("Slang creates a global session");
+            let session = Session::builder(&global)
+                .target(Target::new(target))
+                .build()
+                .expect("Slang creates a session");
+            let source = format!(
+                "{declaration}\n[shader(\"compute\")][numthreads(1, 1, 1)] void computeMain() {{}}"
+            );
+            let module = session
+                .load_module_from_source("kernel", "kernel.slang", &source)
+                .expect("the source compiles")
+                .into_value();
+            let entry_point = module.entry_point("computeMain").expect("it exists");
+            let program = session
+                .compose(&[
+                    Component::Module(&module),
+                    Component::EntryPoint(&entry_point),
+                ])
+                .and_then(|program| program.into_value().link())
+                .expect("the program links")
+                .into_value();
+            let index = session.target_index(0).expect("one target");
+            let globals = program
+                .layout(index)
+                .expect("a layout")
+                .into_value()
+                .global_params_var_layout()
+                .and_then(VariableLayout::type_layout)
+                .expect("the global parameters");
+            let globals = globals.element_type_layout().unwrap_or(globals);
+            // SAFETY: the program owns the layout and outlives the value.
+            let layout = unsafe { ElementLayout::new(globals.as_raw().cast()) };
+            read(layout)
+        }
+
+        #[test]
+        fn a_path_to_an_offset_past_the_largest_number_names_no_inherited_field() {
+            const LARGE: &str = "struct Near { uint pad[0x20000000]; uint last; }; uniform uint pad[0x30000000]; uniform Near near;";
+            for target in [CompileTarget::ShaderHostCallable, CompileTarget::CudaSource] {
+                with_globals(target, LARGE, |layout| {
+                    let near = layout.find_path("near").expect("its offset fits");
+                    assert_eq!(near.uniform_offset(), 0xC000_0000);
+                    assert_eq!(layout.find_path("near.last"), None);
+                    assert_eq!(layout.inherited_path("near.last"), None);
+                    assert_eq!(layout.inherited_path("near.missing"), None);
+                });
+            }
+        }
+
+        const HIDDEN: Option<AddressAt> = Some(AddressAt {
+            offset: 0,
+            held: Held::Undescribed,
+            in_array: false,
+        });
+
+        #[test]
+        fn a_structure_without_fields_that_has_a_size_counts_as_an_address() {
+            const VIEW: &str = "uniform TensorView<float> view; uniform float2 after;";
+            for target in [CompileTarget::CudaSource, CompileTarget::Ptx] {
+                assert_eq!(address_in(target, VIEW, 0..8), HIDDEN, "{target:?}");
+                assert_eq!(address_in(target, VIEW, 48..64), HIDDEN, "{target:?}");
+                assert_eq!(address_in(target, VIEW, 56..64), None, "{target:?}");
+                let held =
+                    "struct Held { float2 before; TensorView<float> view; }; uniform Held held;";
+                let at = address_in(target, held, 0..64).map(|address| address.offset);
+                assert_eq!(at, Some(8), "{target:?}");
+            }
+        }
+
+        #[test]
+        fn an_empty_structure_of_the_shader_counts_as_no_address() {
+            const EMPTY: &str =
+                "struct Empty {}; struct Held { Empty empty; float2 number; }; uniform Held held;";
+            for target in [
+                CompileTarget::ShaderHostCallable,
+                CompileTarget::CudaSource,
+                CompileTarget::Ptx,
+                CompileTarget::Spirv,
+            ] {
+                assert_eq!(address_in(target, EMPTY, 0..16), None, "{target:?}");
+            }
+        }
     }
 }

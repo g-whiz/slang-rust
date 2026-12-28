@@ -25,8 +25,14 @@ pub(crate) struct Kernel {
 
 impl Kernel {
     /// Creates the shader module, the bind group layouts, and the compute
-    /// pipeline of one compiled kernel on the device.
-    pub(crate) fn create(device: &Device, layout: &KernelLayout, spirv: Vec<u32>) -> Result<Self> {
+    /// pipeline of one compiled kernel on the device, which a message names as
+    /// `subject`.
+    pub(crate) fn create(
+        device: &Device,
+        layout: &KernelLayout,
+        subject: Subject<'_>,
+        spirv: Vec<u32>,
+    ) -> Result<Self> {
         let wgpu_device = device.wgpu_device();
         let immediate_size = immediate_size(layout, wgpu_device)?;
         let name = layout.name.as_str();
@@ -38,9 +44,7 @@ impl Kernel {
         });
         if let Some(error) = error {
             return Err(Error::new(ErrorKind::UnsupportedShader, LOAD)
-                .with_detail(format!(
-                    "the backend rejected the SPIR-V of the kernel `{name}`"
-                ))
+                .with_detail(format!("the backend rejected the SPIR-V of {subject}"))
                 .with_source(error));
         }
         let derived = needs_derived_layouts(&layout.bindings);
@@ -87,7 +91,7 @@ impl Kernel {
         if let Some(error) = error {
             return Err(Error::new(pipeline_error_kind(&error), LOAD)
                 .with_detail(format!(
-                    "the backend failed to create the pipeline of the kernel `{name}`"
+                    "the backend failed to create the pipeline of {subject}"
                 ))
                 .with_source(error));
         }

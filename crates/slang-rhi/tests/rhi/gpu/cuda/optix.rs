@@ -11,7 +11,7 @@ use slang_rhi::{
     AccelerationStructureBuildFlags, AccelerationStructureBuildInputTriangles,
     AccelerationStructureBuildInputs, AccelerationStructureGeometryFlags,
     AccelerationStructureInstanceDesc, AccelerationStructureKind, CompileSessionDesc, Device,
-    ErrorKind, Operation,
+    ErrorKind, Operation, RayTracingPipelineDesc, RayTracingSizes,
 };
 
 use super::{BACKEND, SCALE};
@@ -215,6 +215,33 @@ fn a_dispatch_of_2_to_the_26_rays_runs_on_optix() {
     );
     let rows = read(&device, &results);
     assert_eq!(rows, vec![8192.0; 1 << 13]);
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn a_ray_tracing_pipeline_with_a_resource_in_the_element_of_a_buffer_is_refused_on_optix() {
+    let Some((device, messages)) = optix_device(
+        "gpu::cuda::optix::a_ray_tracing_pipeline_with_a_resource_in_the_element_of_a_buffer_is_refused_on_optix",
+    ) else {
+        return;
+    };
+    let source = "struct S { RWStructuredBuffer<float> b; };\n\
+                  StructuredBuffer<S> s;\n\
+                  [shader(\"raygeneration\")] void rayGen() { s[0].b[0] = 1.0; }\n";
+    let linked = link_entry(device.slang_session(), "elements", source, "rayGen");
+    let program = device
+        .create_shader_program(&linked)
+        .expect("slang-rhi creates the shader program");
+    let sizes = RayTracingSizes {
+        max_payload_size: 4,
+        max_attribute_size: 8,
+    };
+    let error = device
+        .create_ray_tracing_pipeline(&program, &RayTracingPipelineDesc::new(&[], sizes))
+        .expect_err("the shader would follow an address in the contents of a buffer");
+    assert_eq!(error.kind(), ErrorKind::Unsupported, "{error}");
+    assert_eq!(error.operation(), Operation::CreateRayTracingPipeline);
+    assert!(error.to_string().contains("the parameter `s`"), "{error}");
     assert_eq!(messages.errors(), []);
 }
 

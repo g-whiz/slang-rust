@@ -978,7 +978,10 @@ impl Device {
     /// Returns an error of kind
     /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported) when the code
     /// reaches a resource through a `DescriptorHandle` and
-    /// [`DeviceInfo::bindless`](crate::DeviceInfo::bindless) is false.
+    /// [`DeviceInfo::bindless`](crate::DeviceInfo::bindless) is false, or when
+    /// the device is of the type CUDA and a parameter holds, or leads to memory
+    /// that holds, a type that [CUDA and CPU devices](crate#cuda-and-cpu-devices)
+    /// lists for that place.
     pub fn create_ray_tracing_pipeline(
         &self,
         program: &ShaderProgram,
@@ -1002,6 +1005,7 @@ impl Device {
             desc.flags,
             self.info().device_type(),
         )?;
+        program.check_stored_resources(operation)?;
         program.check_heap(operation)?;
         let raw_groups: Vec<slang_rhi_sys::HitGroupDesc> =
             names.iter().map(HitGroupNames::to_raw).collect();

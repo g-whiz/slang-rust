@@ -302,6 +302,9 @@
 //!   runs no C++ constructor or destructor of the struct.
 //! - [`rhiDestroyInstance`] is never called while a device lives, because
 //!   slang-rhi then aborts the process.
+//! - Each shader that a call runs accesses only memory that the program lets it
+//!   use. slang-rhi checks no access of a shader, and on the CPU a shader is
+//!   native code of the process.
 //! - No object is used from two threads at once, unless slang-rhi documents
 //!   that the object allows it, which it does only for an [`IDebugCallback`]
 //!   and an [`ITaskPool`].

@@ -526,6 +526,10 @@ pub enum DeviceType {
     ///
     /// A kernel with an entry point named `main` fails on this device through
     /// a defect of slang-rhi, which the crate does not guard against.
+    ///
+    /// A shader runs like native code on this device, so load only Slang code
+    /// that the program trusts, as [Trust in shaders on the CPU and
+    /// CUDA](crate#trust-in-shaders-on-the-cpu-and-cuda) states.
     #[cfg(feature = "cuda")]
     Cuda,
     /// The central processing unit, which runs kernels on the host, with the
@@ -547,6 +551,10 @@ pub enum DeviceType {
     ///
     /// An entry point named `main` fails on this device through a defect of
     /// slang-rhi, which the crate does not guard against.
+    ///
+    /// A shader runs like native code on this device, so load only Slang code
+    /// that the program trusts, as [Trust in shaders on the CPU and
+    /// CUDA](crate#trust-in-shaders-on-the-cpu-and-cuda) states.
     #[cfg(feature = "cpu")]
     Cpu,
 }

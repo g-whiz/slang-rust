@@ -153,8 +153,17 @@ impl Module {
     /// buffers, which are its `StructuredBuffer` and `RWStructuredBuffer`
     /// parameters, than the device allows, which only a build with the feature
     /// `wgpu` checks. The kind is [`ErrorKind::Unsupported`] in the cases
-    /// below, unless the kernel also uses two parameters with one path. The
-    /// load keeps the other kernels of a module with a refused kernel.
+    /// of the list below, unless the kernel also uses two parameters with one
+    /// path. The load keeps the other kernels of a module with a refused kernel.
+    ///
+    /// On a device of the type `Cpu` or `Cuda`, the kind is
+    /// [`ErrorKind::UnsupportedParameter`] when a parameter of the kernel or a
+    /// global parameter of its module leads to a resource in memory, such as a
+    /// structured buffer of structures with a `StructuredBuffer`, also when the
+    /// kernel does not use it. [Pointers in a
+    /// shader](crate#pointers-in-a-shader) has the rule.
+    ///
+    /// These are the cases of [`ErrorKind::Unsupported`]:
     ///
     /// - The kernel uses an acceleration structure, and the build has the
     ///   feature `wgpu`, or the device offers no ray queries.
@@ -173,6 +182,8 @@ impl Module {
     /// - The kernel multiplies a matrix and a cooperative vector of types
     ///   that the device does not list, such as a matrix of `float`, or
     ///   accumulates into a matrix on a device that offers no training.
+    /// - On a device of the type `Cpu` or `Cuda`, slang-rhi refuses the kernel for
+    ///   another reason, which the text of the error gives.
     pub fn kernel(&self, name: &str) -> Result<&Kernel> {
         if let Some(kernel) = self.kernels.iter().find(|kernel| kernel.name() == name) {
             return Ok(kernel);

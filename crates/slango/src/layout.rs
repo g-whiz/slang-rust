@@ -24,8 +24,11 @@ pub(crate) use composition::{
 };
 
 mod handle;
+mod moved;
+mod stored;
 
 pub(crate) use handle::MAX_POINTEES;
+pub(crate) use stored::stored_resource;
 
 const LOAD: &str = "load a Slang module";
 
@@ -821,11 +824,17 @@ impl Role {
             Self::RayTracing(stage) => stage.noun(),
         }
     }
+
+    /// Returns the entry point `name` of the role as the subject of a message,
+    /// such as "the kernel `main`".
+    pub(crate) fn subject(self, name: &str) -> String {
+        format!("the {} `{name}`", self.noun())
+    }
 }
 
 /// Asks [`compile`] for the records of the entry points of the ray tracing
 /// stages, with every binding taken as used, so that it generates code only
-/// for those with a handle.
+/// for those with a handle, or with a buffer or a pointer that can hide one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct RayTracingRecords;
 
@@ -879,7 +888,12 @@ pub(crate) fn compile_program(
         target,
         UsageSource::Metadata,
         |at, (layout, _, code, _)| {
-            let spirv = spirv(at.program, at.index, at.target, &layout.name)?;
+            let spirv = spirv(
+                at.program,
+                at.index,
+                at.target,
+                &Role::Kernel.subject(&layout.name),
+            )?;
             Ok(CompiledKernel {
                 layout,
                 spirv,
@@ -1218,11 +1232,16 @@ pub(crate) enum UsageSource {
     /// target.
     Metadata,
     /// Nowhere: every binding counts as used, and the walk generates code only
-    /// for an entry point with a handle, whose metadata tells whether the code
-    /// reads the bindless heap. The metadata of the targets PTX and
-    /// host-callable reports every binding as unused, so a walk that read it
-    /// would bind nothing.
+    /// for an entry point with a handle, or with a buffer or a pointer that can
+    /// hide one, whose metadata tells whether the code reads the bindless heap.
     AllUsed,
+    /// Nowhere, as for [`UsageSource::AllUsed`], for a target such as PTX and
+    /// host-callable, whose code follows a resource in memory as an address.
+    /// The metadata of these targets reports every binding as unused, so a walk
+    /// that read it would bind nothing. The walk generates no code for an entry
+    /// point with a parameter that leads to such a resource, because the
+    /// generation could fail, and the caller refuses the entry point.
+    AllUsedWithoutStored,
     /// Nowhere, as for [`UsageSource::AllUsed`], and the walk generates no
     /// code at all, so every entry point counts as one that does not read the
     /// bindless heap.
@@ -1239,7 +1258,7 @@ pub(crate) enum UsageSource {
 /// a parameter that the walk refuses. The check reads reflection alone and
 /// generates no code.
 fn refuse_declared_pointer(at: &LinkedEntryPoint<'_>, name: &str, role: Role) -> Result<()> {
-    match walk(at.layout, at.entry_point, None, name, role)?.pointer {
+    match walk(at.layout, at.entry_point, None, &role.subject(name), role)?.pointer {
         Some(path) => Err(pointer_declared(role, name, &path)),
         None => Ok(()),
     }
@@ -1289,24 +1308,29 @@ fn refuse_pointer(
 /// declares, a global one included, whether or not its code uses it.
 pub(crate) type WalkedKernel = (KernelLayout, Vec<Place>, Option<Code>, Option<String>);
 
-/// Returns the walk of the kernel `at`, whose name is `name`, with the usage
-/// of each binding from `usage`. Under
-/// [`UsageSource::MetadataWithoutPointers`], every binding of a kernel that
-/// declares a pointer counts as used, and the caller refuses the kernel.
+/// Returns the walk of the kernel `at`, whose name is `name` and which a
+/// message names as `subject`, with the usage of each binding from `usage`.
+/// Under [`UsageSource::MetadataWithoutPointers`], every binding of a kernel
+/// that declares a pointer counts as used, and the caller refuses the kernel.
 fn kernel_layout(
     at: &LinkedEntryPoint<'_>,
     name: String,
+    subject: &str,
     usage: UsageSource,
 ) -> Result<WalkedKernel> {
-    let walked = |metadata| walk(at.layout, at.entry_point, metadata, &name, Role::Kernel);
+    let walked = |metadata| walk(at.layout, at.entry_point, metadata, subject, Role::Kernel);
     let declared = match usage {
         UsageSource::Metadata => None,
         UsageSource::AllUsed
+        | UsageSource::AllUsedWithoutStored
         | UsageSource::ReflectionOnly
         | UsageSource::MetadataWithoutPointers => Some(walked(None)?),
     };
     let generates = match (&declared, usage) {
-        (_, UsageSource::AllUsed | UsageSource::ReflectionOnly) => false,
+        (
+            _,
+            UsageSource::AllUsed | UsageSource::AllUsedWithoutStored | UsageSource::ReflectionOnly,
+        ) => false,
         (Some(declared), _) => declared.pointer.is_none(),
         (None, _) => true,
     };
@@ -1323,7 +1347,7 @@ fn kernel_layout(
     ];
     let uses_heap = match &code {
         Some(code) => walk.uses_heap(&code.metadata)?,
-        None => usage == UsageSource::AllUsed && heap_use(at, &walk)?,
+        None => heap_use(at, &walk, usage)?,
     };
     let (places, pointer) = (walk.places, walk.pointer);
     let layout = KernelLayout {
@@ -1338,11 +1362,27 @@ fn kernel_layout(
 }
 
 /// Returns whether the code of the entry point `at`, whose walk `walk` read no
-/// metadata, reads the bindless heap. It generates the code only when the walk
-/// met a handle or a buffer that can hide one, without which no parameter
-/// leads to the heap.
-fn heap_use(at: &LinkedEntryPoint<'_>, walk: &Walk<'_>) -> Result<bool> {
-    if !walk.declares_handle.get() && walk.unchecked.is_empty() {
+/// metadata by `usage`, reads the bindless heap. It generates the code only
+/// when the walk met a handle or a buffer that can hide one, without which no
+/// parameter leads to the heap. It generates none under a `usage` other than
+/// [`UsageSource::AllUsed`] and [`UsageSource::AllUsedWithoutStored`], or for an
+/// entry point that the caller refuses by the latter, which count as not reading
+/// the heap. An error of the search for a stored resource counts as a refusal,
+/// because the caller repeats the search and rejects that entry point alone.
+fn heap_use(at: &LinkedEntryPoint<'_>, walk: &Walk<'_>, usage: UsageSource) -> Result<bool> {
+    let reads_code = matches!(
+        usage,
+        UsageSource::AllUsed | UsageSource::AllUsedWithoutStored
+    );
+    if !reads_code || (!walk.declares_handle.get() && walk.unchecked.is_empty()) {
+        return Ok(false);
+    }
+    if usage == UsageSource::AllUsedWithoutStored
+        && !matches!(
+            stored_resource(at.program, at.target, at.index, walk.role, &walk.subject),
+            Ok(None)
+        )
+    {
         return Ok(false);
     }
     let metadata = at
@@ -1369,9 +1409,10 @@ fn heap_use(at: &LinkedEntryPoint<'_>, walk: &Walk<'_>) -> Result<bool> {
 /// the vector of `ray_tracing`. With [`UsageSource::Metadata`], it is the one
 /// that the metadata of the target reports, and the walk generates the code
 /// of the entry point for the target, which its metadata needs. With
-/// [`UsageSource::AllUsed`], every binding is used, and the walk generates
-/// code only for an entry point with a handle. A failure of a kernel fails the
-/// walk. `messages` keeps the messages of Slang.
+/// [`UsageSource::AllUsed`] or [`UsageSource::AllUsedWithoutStored`], every
+/// binding is used, and the walk generates code only for an entry point with a
+/// handle, or with a buffer or a pointer that can hide one. A failure of a
+/// kernel fails the walk. `messages` keeps the messages of Slang.
 pub(crate) fn walk_program<K, R>(
     program: &LinkedProgram,
     target: TargetIndex,
@@ -1401,7 +1442,8 @@ pub(crate) fn walk_program<K, R>(
         };
         match role {
             Role::Kernel => {
-                let walked = kernel_layout(&at, name, usage)?;
+                let subject = role.subject(&name);
+                let walked = kernel_layout(&at, name, &subject, usage)?;
                 kernels.push(kernel(&at, walked)?);
             }
             Role::Vertex => records.push(render(&at, name, RenderStage::Vertex)),
@@ -1414,6 +1456,35 @@ pub(crate) fn walk_program<K, R>(
         }
     }
     Ok((kernels, records))
+}
+
+/// Walks the first entry point of `program`, a kernel that this crate wrote,
+/// as [`walk_program`] does, and returns its walk, or `None` when the program
+/// has no entry point. A message names the kernel as `subject`, such as "the
+/// function `f`", because the user does not know its own name.
+pub(crate) fn walk_generated(
+    program: &LinkedProgram,
+    target: TargetIndex,
+    usage: UsageSource,
+    subject: &str,
+) -> Result<Option<WalkedKernel>> {
+    let messages = Messages::default();
+    let layout = messages.keep(program.layout(target).map_err(Error::compile)?);
+    let Some(entry_point) = layout.entry_point_layouts().next() else {
+        return Ok(None);
+    };
+    let Some(name) = entry_point_name(entry_point, Role::Kernel)? else {
+        return Ok(None);
+    };
+    let at = LinkedEntryPoint {
+        program,
+        layout,
+        entry_point,
+        index: 0,
+        target,
+        messages: &messages,
+    };
+    kernel_layout(&at, name, subject, usage).map(Some)
 }
 
 /// What the walk of an entry point of a ray tracing stage yields: its
@@ -1443,23 +1514,32 @@ fn ray_tracing_entry(
     usage: UsageSource,
 ) -> RayTracingEntry {
     let role = Role::RayTracing(stage);
-    let walked = walk(at.layout, at.entry_point, None, &name, role).and_then(|checked| {
+    let subject = role.subject(&name);
+    let walked = walk(at.layout, at.entry_point, None, &subject, role).and_then(|checked| {
         if usage == UsageSource::MetadataWithoutPointers
             && let Some(path) = &checked.pointer
         {
             return Err(pointer_declared(role, &name, path));
         }
         let code = match usage {
-            UsageSource::AllUsed | UsageSource::ReflectionOnly => None,
+            UsageSource::AllUsed
+            | UsageSource::AllUsedWithoutStored
+            | UsageSource::ReflectionOnly => None,
             UsageSource::Metadata | UsageSource::MetadataWithoutPointers => Some(generate(at)?),
         };
         let uses_heap = match &code {
             Some(code) => checked.uses_heap(&code.metadata)?,
-            None => usage == UsageSource::AllUsed && heap_use(at, &checked)?,
+            None => heap_use(at, &checked, usage)?,
         };
         let used = match &code {
             None => checked,
-            Some(code) => walk(at.layout, at.entry_point, Some(&code.metadata), &name, role)?,
+            Some(code) => walk(
+                at.layout,
+                at.entry_point,
+                Some(&code.metadata),
+                &subject,
+                role,
+            )?,
         };
         refuse_pointer(role, &name, &used.bindings, None)?;
         let vectors = code.as_ref().is_some_and(|code| code.cooperative_vectors);
@@ -1561,7 +1641,14 @@ pub(crate) fn render_entry(
         return (record, Vec::new(), Vec::new());
     }
     let walked = generate(at).and_then(|code| {
-        let walk = walk(at.layout, at.entry_point, Some(&code.metadata), &name, role)?;
+        let subject = role.subject(&name);
+        let walk = walk(
+            at.layout,
+            at.entry_point,
+            Some(&code.metadata),
+            &subject,
+            role,
+        )?;
         refuse_pointer(role, &name, &walk.bindings, walk.immediates.as_ref())?;
         refuse_cooperative(role, &name, &walk.bindings, code.cooperative_vectors)?;
         let uses_heap = walk.uses_heap(&code.metadata)?;
@@ -1596,7 +1683,8 @@ pub(crate) fn render_entry(
 /// attribute has one or that walk fails, in which case the walk with the
 /// metadata reports the failure.
 fn attribute_without_semantic(at: &LinkedEntryPoint<'_>, name: &str) -> Option<String> {
-    let walk = walk(at.layout, at.entry_point, None, name, Role::Vertex).ok()?;
+    let subject = Role::Vertex.subject(name);
+    let walk = walk(at.layout, at.entry_point, None, &subject, Role::Vertex).ok()?;
     walk.attributes
         .into_iter()
         .zip(walk.semantics)
@@ -1605,7 +1693,8 @@ fn attribute_without_semantic(at: &LinkedEntryPoint<'_>, name: &str) -> Option<S
 
 /// Returns the SPIR-V of the entry point `at`, whose name is `name`.
 fn entry_point_spirv(at: &LinkedEntryPoint<'_>, name: &str) -> Result<Vec<u32>> {
-    spirv(at.program, at.index, at.target, name)
+    let subject = format_args!("the entry point `{name}`");
+    spirv(at.program, at.index, at.target, &subject)
 }
 
 /// Returns the paths of the files that Slang read to compile `module`.
@@ -1642,9 +1731,9 @@ fn render_record(
     }
 }
 
-/// Returns the rejection of a vertex or fragment entry point from the error
-/// that made it unusable, with the detail and the messages of the error.
-fn rejection(error: &Error, role: Role, name: &str) -> Rejection {
+/// Returns the rejection of the entry point `name` of `role` from the error that
+/// made it unusable, with the detail and the messages of the error.
+pub(crate) fn rejection(error: &Error, role: Role, name: &str) -> Rejection {
     let detail = match error.detail() {
         Some(detail) if error.is_of_slang() => {
             format!("Slang failed on the {} `{name}`: {detail}", role.noun())
@@ -1662,15 +1751,15 @@ fn rejection(error: &Error, role: Role, name: &str) -> Rejection {
 /// Walks the parameters of one entry point, and its vertex attributes when
 /// it is a vertex entry point, and returns the walk with its bindings sorted
 /// by set and binding. Without `metadata`, every binding and attribute counts
-/// as used.
+/// as used. A message names the entry point as `subject`.
 fn walk<'a>(
     layout: ProgramLayout<'a>,
     entry_point: EntryPointLayout<'_>,
     metadata: Option<&'a Metadata>,
-    name: &'a str,
+    subject: &'a str,
     role: Role,
 ) -> Result<Walk<'a>> {
-    let mut walk = Walk::new(layout, name, role, metadata);
+    let mut walk = Walk::new(layout, subject, role, metadata);
     walk.globals(layout)?;
     if matches!(role, Role::RayTracing(_)) {
         walk.ray_tracing_parameters(entry_point)?;
@@ -1695,12 +1784,13 @@ fn walk<'a>(
     Ok(walk)
 }
 
-/// Returns the SPIR-V words of the entry point at `index`.
+/// Returns the SPIR-V words of the entry point at `index`, which a message
+/// names as `subject`.
 pub(crate) fn spirv(
     program: &LinkedProgram,
     index: usize,
     target: TargetIndex,
-    name: &str,
+    subject: &dyn fmt::Display,
 ) -> Result<Vec<u32>> {
     let code = program
         .entry_point_code(index, target)
@@ -1710,7 +1800,7 @@ pub(crate) fn spirv(
         .as_spirv_words()
         .ok_or_else(|| {
             Error::new(ErrorKind::Compile, LOAD).with_detail(format!(
-                "Slang generated code for the entry point `{name}` that is not a sequence of SPIR-V words"
+                "Slang generated code for {subject} that is not a sequence of SPIR-V words"
             ))
         })?
         .to_vec())
@@ -1735,7 +1825,8 @@ struct Walk<'a> {
     /// The layout of the program, which lays out the elements of the buffer
     /// that a handle names.
     program: ProgramLayout<'a>,
-    entry_point: &'a str,
+    /// How a message names the entry point.
+    subject: &'a str,
     role: Role,
     /// The metadata of the entry point, from which the walk reads the usage
     /// of each binding and attribute, or `None` when it reads no usage.
@@ -1771,13 +1862,13 @@ impl<'a> Walk<'a> {
     /// Returns a walk at the start of the global parameters.
     fn new(
         program: ProgramLayout<'a>,
-        entry_point: &'a str,
+        subject: &'a str,
         role: Role,
         metadata: Option<&'a Metadata>,
     ) -> Self {
         Self {
             program,
-            entry_point,
+            subject,
             role,
             metadata,
             bindings: Vec::new(),
@@ -2518,11 +2609,10 @@ impl Walk<'_> {
                 continue;
             }
             let path = name_of(parameter)?;
-            let entry_point = self.entry_point;
-            let noun = self.role.noun();
+            let subject = self.subject;
             return Err(
                 Error::new(ErrorKind::UnsupportedParameter, LOAD).with_detail(format!(
-                    "the parameter `{path}` of the {noun} `{entry_point}` is a `uniform` parameter of its own, which a ray tracing pipeline of slango does not support, so declare it as a global parameter and set it on the trace"
+                    "the parameter `{path}` of {subject} is a `uniform` parameter of its own, which a ray tracing pipeline of slango does not support, so declare it as a global parameter and set it on the trace"
                 )),
             );
         }
@@ -2552,10 +2642,9 @@ impl Walk<'_> {
     /// Returns the text of the error of [`Walk::unsupported`] before and after
     /// what the parameter at `path` is.
     fn around_problem(&self, path: &str) -> [String; 2] {
-        let entry_point = self.entry_point;
-        let noun = self.role.noun();
+        let subject = self.subject;
         [
-            format!("the parameter `{path}` of the {noun} `{entry_point}` is "),
+            format!("the parameter `{path}` of {subject} is "),
             ", which slango does not support".to_owned(),
         ]
     }
@@ -2565,6 +2654,39 @@ impl Walk<'_> {
 /// not tell for a handle.
 fn declared_type(variable: VariableLayout<'_>) -> Option<Type<'_>> {
     variable.variable().and_then(Variable::ty)
+}
+
+/// Returns the layout and the declared type of the value of `declared` when it is
+/// an `Optional` with the layout `layout`, or `None` for another type.
+///
+/// Slang lays out an `Optional` as a `Tuple` of the value and a flag, or as the
+/// value alone when the value has a pattern for its absence, as a pointer, an
+/// interface, and another `Optional` do.
+fn optional_value<'l>(
+    layout: TypeLayout<'l>,
+    declared: Type<'l>,
+) -> Result<Option<(TypeLayout<'l>, Type<'l>)>> {
+    let inner = |ty: Type<'l>| ty.optional_value().map_err(Error::compile);
+    let Some(value) = inner(declared)? else {
+        return Ok(None);
+    };
+    let is_alone = matches!(
+        value.kind().map_err(Error::compile)?,
+        TypeKind::Pointer | TypeKind::Interface
+    ) || inner(value)?.is_some();
+    if is_alone || !is_tuple(layout)? {
+        return Ok(Some((layout, value)));
+    }
+    let first = layout.field_layouts().next();
+    let first = first.and_then(VariableLayout::type_layout);
+    Ok(Some((first.unwrap_or(layout), value)))
+}
+
+/// Returns whether `layout` is that of a `Tuple`, as which Slang also lays out an
+/// `Optional` with a flag.
+fn is_tuple(layout: TypeLayout<'_>) -> Result<bool> {
+    let name = layout.ty().map(Type::name).transpose();
+    Ok(name.map_err(Error::compile)?.flatten() == Some("Tuple"))
 }
 
 fn name_of(variable: VariableLayout<'_>) -> Result<String> {

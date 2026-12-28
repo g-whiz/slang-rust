@@ -394,11 +394,16 @@
 //!   the buffer for it.
 //! - On Vulkan, slang-rhi clamps the depth of a fragment outside the range
 //!   from 0 to 1 instead of clipping the triangle, as Direct3D 12 does.
-//! - On Direct3D 12, slang-rhi fails to create a compute or render pipeline
-//!   from a program with both a `ConstantBuffer` parameter and a global
-//!   `uniform` parameter, and returns an error with no diagnostics. The same
-//!   program with a `ParameterBlock` in place of the `ConstantBuffer`, or
-//!   without the global `uniform`, works.
+//! - On Direct3D 12, slang-rhi can fail to create a program with both a
+//!   `ConstantBuffer` parameter and a global `uniform` parameter, or a compute
+//!   or render pipeline from it. The error of the pipeline has no diagnostics.
+//!   By a calculation from the source code of slang-rhi, which was not run on
+//!   Direct3D 12, a kernel can instead read the values of another constant
+//!   buffer, without an error. This needs two or more `ConstantBuffer`
+//!   parameters beside the global `uniform`, no plain `uniform` parameter of the
+//!   entry point, and code that does not use the first constant buffer. A
+//!   `ParameterBlock` in place of each `ConstantBuffer`, or no global `uniform`,
+//!   avoids both.
 //! - On Direct3D 12, slang-rhi takes the descriptors of every command buffer
 //!   from one heap of 1,000,000 descriptors and does not check that the heap
 //!   is full. A program that keeps thousands of finished command buffers, or
@@ -416,13 +421,9 @@
 //!   each of its fields by the path of the field. In an array of such
 //!   structures, no field has a path, so declare an array of its own for each
 //!   resource.
-//! - [`ShaderObject::offset_of`] crashes the process inside Slang when it looks
-//!   for any field, also one that exists, of a structure that inherits from
-//!   another one, such as `struct S : B { float y; };`. Give the structure a
-//!   field of the type of the base instead of inheriting. Otherwise, a
-//!   parameter `uniform S t;` can only be set as a whole, with
-//!   [`ShaderObject::set_data`] at the offset of `t`, and the contents of a
-//!   `ConstantBuffer<S>` cannot be set.
+//! - [`ShaderObject::offset_of`] finds no part of a `Tuple` or an `Optional`, and
+//!   finds an inherited field only with the name `$base` in its path, such as
+//!   `t.$base.x`. For an inherited field, the message of the error gives the path.
 //! - On Vulkan, slang-rhi binds an array of `ConstantBuffer` parameters, such
 //!   as `ConstantBuffer<Params> constants[3];`, as if it had one element. Any
 //!   element can then hold wrong values in the shader, and the process can
@@ -454,9 +455,6 @@
 //!   - A pointer in an array on the CPU and on CUDA.
 //!   - A resource in an array of structures that each hold several resources,
 //!     on every device type.
-//!   - A resource in a structure that inherits from another one, on every
-//!     device type, when the structure holds several resources or is the
-//!     content of a `ConstantBuffer` or a `ParameterBlock`.
 //!   - A texture, a sampler, and an acceleration structure on the CPU, which
 //!     offers none of them.
 //!   - An acceleration structure in a compute pass on CUDA, which offers no ray
@@ -513,11 +511,9 @@
 //!   through a pointer, and it does not recognize an address that a shader
 //!   computes from an integer or reads from the contents of a buffer, as
 //!   [`ShaderObject::set_data`] states.
-//! - Do not load a shader that declares a resource as a field of a buffer
-//!   element, or a buffer of buffers, for a device of the type CPU or CUDA.
-//!   The crate does not check the accesses through such a resource, and the
-//!   shader can access memory outside its buffers, on the CPU that of the
-//!   program. On Vulkan, Slang refuses such a shader.
+//! - On the CPU and on CUDA, the crate creates no pipeline for some parameters
+//!   that lead to resources in memory, and it cannot find every such resource,
+//!   as [CUDA and CPU devices](#cuda-and-cpu-devices) states.
 //! - Slang reports no size of a ray payload or of hit attributes, and
 //!   slang-rhi reports no limit of the recursion of rays, so the crate checks
 //!   neither the payload and attribute structures of the entry points of a
@@ -568,6 +564,139 @@
 //!
 //! A CPU device runs compute kernels on the host. At run time, it needs
 //! `g++` on `PATH` on Linux, or a Visual Studio that Slang finds on Windows.
+//!
+//! On both types, a shader runs like native code of the process. The crate
+//! checks the parameters that the reflection of Slang shows, and not what the
+//! code of the shader does. Do not load Slang code that you do not trust, and
+//! treat the accesses of a shader as you treat those of unsafe code: whoever
+//! loads the shader answers for them. The crate cannot refuse a shader whose code
+//! makes a resource or an address out of plain bytes. These forms are examples,
+//! and the list is not complete, because no reflection, metadata, or generated
+//! source shows every such form reliably:
+//!
+//! - The generic loads of a byte-address buffer, of a type that holds a resource
+//!   or an interface.
+//! - `reinterpret` and `bit_cast`.
+//! - Casts to a pointer.
+//! - `createDynamicObject`.
+//! - `__intrinsic_asm`.
+//!
+//! Such a shader can access memory outside its buffers, on the CPU that of the
+//! program.
+//!
+//! The creation of a pipeline fails with [`ErrorKind::Unsupported`] for the
+//! parameter types below, also when the shader does not use the parameter.
+//!
+//! These types are refused anywhere in a parameter, also in an array, a
+//! `ConstantBuffer`, or a `ParameterBlock`, and in memory that it leads to.
+//! Slang reports a wrong size or place for them, so the shader would read values
+//! from other places than the ones that the program set, and could follow plain
+//! numbers as an address:
+//!
+//! - A `CoopVec`. Declare a structure with an array of the numbers instead, and set
+//!   each element of the `CoopVec` from it in the shader.
+//! - A `DifferentialPair<T>` or a `DifferentialPtrPair<T>`, also one of plain
+//!   numbers. Declare a structure with separate fields of the types `T` and
+//!   `T.Differential` instead, and make the pair in the shader, with `diffPair` or
+//!   with the constructor of `DifferentialPtrPair`.
+//! - Any other type of Slang itself that reflection shows as an empty structure of
+//!   the size 0, such as a `NativeString`. Use a type that Slang describes instead.
+//! - Any other value that reflection shows with the size 0 without describing its
+//!   contents, such as an `OutputVertices`, an `OutputIndices`, or an
+//!   `OutputPrimitives`. Use a plain array instead. An empty structure of your own
+//!   is not affected.
+//! - An `Optional` of another `Optional`, such as `Optional<Optional<float>>`. Use
+//!   one `Optional`, or a structure with a flag for each level, instead. An
+//!   `Optional<Optional<float*>>` is not affected.
+//! - An `Optional` of a type that only stands for a pointer, such as a type
+//!   parameter or an `extern` type that the link replaces by `float*`. Use the
+//!   pointer alone, which can be null, or name the pointer type, as in
+//!   `Optional<float*>`, instead.
+//! - On CUDA, a vector of 4 `BFloat16`, a vector of 2 or 4 `FloatE4M3` or
+//!   `FloatE5M2`, or a matrix stored in such vectors, when a value is then at
+//!   another place than Slang reports. Use an array of the numbers instead.
+//! - On CUDA, a `column_major` matrix that is not square among the `uniform`
+//!   parameters of a compute entry point, when a value is then at another place than
+//!   Slang reports. Declare the matrix `row_major`, or make it a global parameter,
+//!   instead.
+//! - A pointer to a type when a value in it, or the next value of the type, is at
+//!   another place than Slang reports. The table below says what to declare
+//!   instead.
+//!
+//! These types can put a value at another place behind a pointer:
+//!
+//! | Behind the pointer | On | Declare instead |
+//! | --- | --- | --- |
+//! | A vector or a matrix, such as a `float2` or a `float4` | CUDA | The same fields, reordered or padded, or a `StructuredBuffer` |
+//! | `half3` | CUDA | `half4` |
+//! | A nested structure | CUDA and the CPU | The same structure, padded at its end, or a `StructuredBuffer` |
+//! | `bool` | CUDA and the CPU | `uint8_t` or `uint` |
+//! | `DescriptorHandle` | CUDA and the CPU | A `StructuredBuffer` of the handles, without the pointer. The next paragraphs name kinds of handles that need another type |
+//! | `Tuple` or `Optional` | CUDA and the CPU | A structure with fields of its own |
+//! | A field whose type leads back, through a pointer, to the structure that holds the field, such as `n` in `struct Link { Node n; double a; }` with `struct Node { float g; Link* l; }` | CUDA and the CPU | A pointer to that type |
+//!
+//! A plain `float4*` is accepted. A plain `bool*` is not, and neither is a plain
+//! `half3*` on CUDA.
+//!
+//! In this example, `vertices` is refused on CUDA, because Slang reports `uv` at the
+//! byte offset 12, and the code reads it at 16. With `uv` as the last field, it is
+//! accepted. On CUDA and the CPU, `instances` is refused, because Slang reports
+//! `material` at 12, and the code reads it at 16. With another `uint` at the end of
+//! `Mesh`, it is accepted:
+//!
+//! ```slang
+//! struct Vertex { float3 position; float2 uv; float3 normal; };
+//! uniform Vertex* vertices;
+//!
+//! struct Mesh { float* vertices; uint count; };
+//! struct Instance { Mesh mesh; uint material; };
+//! uniform Instance* instances;
+//! ```
+//!
+//! The crate does not find an `Optional` of an `Optional` that the link or the
+//! program gives as a whole for a type, or an `Optional<Ref<float>>`. Do not
+//! declare these.
+//!
+//! In the elements of a `StructuredBuffer`, the crate also does not find a
+//! `DescriptorHandle` to an `AppendStructuredBuffer` or a
+//! `ConsumeStructuredBuffer`, and on the CPU one to a `Buffer` or an `RWBuffer`.
+//! There and behind a pointer, use a handle to a `StructuredBuffer` or an
+//! `RWStructuredBuffer` instead, passed in a `StructuredBuffer`.
+//!
+//! The types below are refused only in memory that a parameter leads to. That is
+//! the memory of a buffer, or the memory behind a pointer or a `DescriptorHandle`,
+//! including the contents of a `ConstantBuffer` behind a `DescriptorHandle`. A
+//! resource there is an address, which the shader follows whatever number a program
+//! wrote:
+//!
+//! - A type that is or holds a resource, such as a structure with a buffer as a
+//!   field. Declare the resource as a parameter or in a `ParameterBlock` or a
+//!   `ConstantBuffer` instead, which are not affected when they are parameters
+//!   themselves.
+//! - A `Tuple` or a `Conditional` with a `DescriptorHandle`, because Slang shows
+//!   the resource in place of the handle. The same holds for a `DescriptorHandle`
+//!   that the program gives for a type parameter. Declare the handle as a field of
+//!   a structure instead.
+//! - An array without a length, such as `float x[]`, or one of the length 0, because
+//!   the shader finds it through an address in the memory. Declare a separate
+//!   pointer or `StructuredBuffer` as a parameter instead, or give the array a fixed
+//!   length above 0.
+//! - A type that is or holds an interface, also when no type that implements it
+//!   holds a resource, because Slang does not show these types. Use a concrete
+//!   type, a generic parameter that the program specializes, or an
+//!   `extern struct` that the link replaces by a concrete type.
+//! - A type that Slang does not describe, which can hold a resource, such as a
+//!   type parameter that the program leaves open, or a `TensorView`. Use a type that
+//!   Slang describes instead. The pointee of a `void*` is not affected.
+//! - A type that nests more than 64 levels deep, in which the crate stops its
+//!   search. The levels count from the buffer, the pointer, or the
+//!   `DescriptorHandle` that the program sets, and not from a structure around it.
+//! - A `Tuple` with an `Optional` or another `Tuple` behind more than 8 buffers,
+//!   pointers, or handles. Use a structure instead.
+//!
+//! On CUDA, the crate accepts a `TensorView` as a parameter, or in a
+//! `ConstantBuffer` or a `ParameterBlock` that is one, but no call can set it, so its
+//! data pointer is null. Declare a buffer or a pointer instead.
 //!
 //! [`DeviceType::Default`] never selects either type. A CUDA device offers
 //! no render pipelines, render passes, or ray queries, and it offers
@@ -813,6 +942,29 @@
 //! that use on a device without opacity micromaps, so name each use that the
 //! buffer has instead.
 //!
+//! On a CPU or CUDA device, the creation of a pipeline fails with
+//! [`ErrorKind::Unsupported`] when a parameter holds, or leads to memory that
+//! holds, a type that [CUDA and CPU devices](#cuda-and-cpu-devices) lists for that
+//! place. That section states what to declare instead. This also stops programs
+//! that `1.0.0` accepted and that follow no wrong address: one that never uses the
+//! parameter, one that never reads the handle, one whose interface has only
+//! implementations without a resource, and one with no value after a `CoopVec`.
+//!
+//! On a CUDA device, [`ShaderObject::set_data`] fails with
+//! [`ErrorKind::InvalidArgument`] when its bytes cover a `TensorView`. Declare a
+//! buffer or a pointer instead.
+//!
+//! On every device type, [`ShaderObject::set_buffer_address`] fails with
+//! [`ErrorKind::Unsupported`] when Slang does not know the size of the values of
+//! the pointer, because the length of an array in them is computed from a constant
+//! that the link gives, as in `float weights[Width * Width]`. Give the array a
+//! length that is a number or a single constant instead.
+//!
+//! On a device whose [`DeviceInfo::bindless`] returns `false`, the closure of
+//! [`DeviceDesc::with_debug_callback`] no longer receives the messages of Slang
+//! for a program that does not compile. Read them from the error of the call that
+//! creates the pipeline, with [`Error::diagnostics`].
+//!
 //! The crate gained [resource tables](#resource-tables), which give a shader the
 //! resources behind a `DescriptorHandle`. The release `1.0.0` did not check a
 //! handle, and took it for the bytes that [`ShaderObject::set_data`] wrote.
@@ -914,6 +1066,7 @@ mod acceleration;
 mod buffer;
 mod buffer_handles;
 mod callback;
+mod code_layout;
 mod command;
 mod compile_session;
 mod cooperative_vector;

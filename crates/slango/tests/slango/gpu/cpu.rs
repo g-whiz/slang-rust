@@ -3,8 +3,8 @@
 //! samplers, render pipelines, or ray tracing.
 
 use slango::{
-    Blas, BlasGeometry, BlasOptions, Buffer, ColourFormat, ErrorKind, RayTracingPipeline, Sampler,
-    SamplerOptions, Texture, TextureFormat,
+    Blas, BlasGeometry, BlasOptions, Buffer, ColourFormat, ErrorKind, LinkOptions, LinkSession,
+    RayTracingPipeline, Sampler, SamplerOptions, Texture, TextureFormat,
 };
 
 use super::adam::{
@@ -21,6 +21,21 @@ use super::batch::rhi::{
     assert_commands_run_in_the_order_of_their_recording,
 };
 use super::bindless::assert_unsupported;
+use super::buffer_resources::{
+    assert_a_computed_length_keeps_a_module_usable,
+    assert_a_kernel_beside_one_with_deep_types_runs,
+    assert_a_parameter_with_a_hidden_size_is_refused, assert_a_refused_kernel_needs_no_code,
+    assert_an_optional_with_a_flag_too_many_is_refused,
+    assert_an_optional_with_a_wrong_size_is_refused,
+    assert_kernels_and_functions_refuse_a_resource_in_memory,
+    assert_links_refuse_a_type_with_a_resource_in_memory, assert_resources_in_blocks_still_run,
+    assert_separate_fields_make_a_pair,
+};
+use super::call::inheritance::{
+    assert_an_inherited_buffer_is_refused_at_load,
+    assert_buffers_beside_inherited_fields_are_bound, assert_inherited_fields_reach_the_kernel,
+    assert_inherited_pointers_take_an_address,
+};
 use super::cooperative::{
     assert_a_byte_address_buffer_refuses_every_kernel_and_function,
     assert_vectors_without_a_matrix_run,
@@ -38,6 +53,7 @@ use super::gradient::{
     assert_a_loop_of_gradient_descent_matches_the_same_loop_on_the_host,
     assert_gradients_match_values_by_hand,
 };
+use super::link::{link, source};
 use super::load::{
     assert_a_repeated_path_is_refused, assert_an_array_with_a_link_time_length_is_unsupported,
 };
@@ -132,6 +148,152 @@ fn adam_trains_on_the_cpu() -> slango::Result<()> {
 #[test]
 fn kernels_read_and_write_through_addresses_on_the_cpu() -> slango::Result<()> {
     assert_kernels_read_and_write_through_addresses(&cpu_device())
+}
+
+#[test]
+fn the_fields_of_a_structure_that_inherits_reach_the_kernel_on_the_cpu() -> slango::Result<()> {
+    let device = cpu_device();
+    assert_inherited_fields_reach_the_kernel(&device, &[None])?;
+    assert_buffers_beside_inherited_fields_are_bound(&device)?;
+    assert_an_inherited_buffer_is_refused_at_load(&device);
+    assert_inherited_pointers_take_an_address(&device)
+}
+
+/// Kernels with pointers to a structure whose last field the code reads from another
+/// place than Slang shows, and to one with padding.
+const NESTED: &str = r#"
+struct Short { uint a; uint8_t b; };
+struct Filled { uint a; uint8_t b; uint8_t rest[3]; };
+struct Moved { Short first; uint8_t last; };
+struct Padded { Filled first; uint last; };
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void moved(uniform Moved* items, uniform RWStructuredBuffer<uint> results)
+{
+    results[0] = items[0].last;
+}
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void padded(uniform Padded* items, uniform RWStructuredBuffer<uint> results)
+{
+    results[0] = items[1].last;
+}
+"#;
+
+#[test]
+fn a_moved_field_behind_a_pointer_is_refused_on_the_cpu() -> slango::Result<()> {
+    let device = cpu_device();
+    let module = load(&device, NESTED);
+    let (kind, text) = refused(module.kernel("moved"));
+    assert_eq!(kind, ErrorKind::UnsupportedParameter, "{text}");
+    let words = "holds the field `last` of the type `Moved` at another place in the code for a device of the type `Cpu`";
+    assert!(text.contains(words), "{text}");
+    let items = Buffer::from_slice(&device, &[1_u32, 2, 3, 4, 5, 6])?;
+    let results = Buffer::<u32>::zeroed(&device, 1)?;
+    module
+        .kernel("padded")?
+        .call()
+        .address("items", &items)
+        .bind("results", &results)
+        .dispatch([1, 1, 1])?;
+    assert_eq!(results.read()?, [6]);
+    Ok(())
+}
+
+#[test]
+fn a_resource_in_the_memory_of_a_buffer_is_refused_on_the_cpu() {
+    let device = cpu_device();
+    assert_kernels_and_functions_refuse_a_resource_in_memory(&device);
+    assert_links_refuse_a_type_with_a_resource_in_memory(&device);
+}
+
+/// A kernel with an array in memory whose length another module gives, and one
+/// without memory of such a type.
+const COUNTED: &str = r#"
+extern static const int Count;
+struct Layer { uint first; float weights[Count]; };
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void counted(uniform StructuredBuffer<Layer> layers) {}
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void plain(uniform RWStructuredBuffer<float> results) { results[0] = 5.0; }
+"#;
+
+#[test]
+fn a_kernel_beside_one_that_slang_rhi_alone_refuses_runs_on_the_cpu() -> slango::Result<()> {
+    let device = cpu_device();
+    let session = LinkSession::new(&device)?;
+    let kernels = source(&session, "kernels", COUNTED);
+    let empty = "export public static const int Count = 0;";
+    let count = source(&session, "count", empty);
+    let module = link(&session, &[&kernels, &count], &LinkOptions::new());
+    let (kind, text) = refused(module.kernel("counted"));
+    assert_eq!(kind, ErrorKind::Unsupported, "{text}");
+    assert!(text.contains("slang-rhi cannot create"), "{text}");
+    let results = Buffer::<f32>::zeroed(&device, 1)?;
+    let plain = module.kernel("plain")?;
+    plain.call().bind("results", &results).dispatch([1, 1, 1])?;
+    assert_eq!(results.read()?, [5.0]);
+    Ok(())
+}
+
+#[test]
+fn a_kernel_that_the_cpu_refuses_for_a_stored_resource_needs_no_code() {
+    assert_a_refused_kernel_needs_no_code(&cpu_device());
+}
+
+#[test]
+fn a_parameter_with_a_hidden_size_is_refused_on_the_cpu() {
+    assert_a_parameter_with_a_hidden_size_is_refused(&cpu_device());
+}
+
+#[test]
+fn separate_fields_for_a_value_and_its_differential_make_a_pair_on_the_cpu() -> slango::Result<()> {
+    assert_separate_fields_make_a_pair(&cpu_device())
+}
+
+const FILLED: &str = r#"
+struct Item { float v[3]; float after; };
+StructuredBuffer<Item> items;
+RWStructuredBuffer<float> results;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void run()
+{
+    CoopVec<float, 3> v;
+    for (int i = 0; i < 3; i++)
+        v[i] = items[1].v[i];
+    let sum = v + v;
+    results[0] = sum[0];
+    results[1] = sum[2];
+    results[2] = items[1].after;
+}
+"#;
+
+#[test]
+fn an_array_in_an_element_fills_a_cooperative_vector_on_the_cpu() -> slango::Result<()> {
+    let device = cpu_device();
+    let items = [[1.0_f32, 2.0, 3.0, 4.0], [5.0, 6.0, 7.0, 8.0]];
+    let items = Buffer::from_slice(&device, &items)?;
+    let results = Buffer::from_slice(&device, &[0.0_f32; 3])?;
+    kernel(&device, FILLED, "run")
+        .call()
+        .bind("items", &items)
+        .bind("results", &results)
+        .dispatch([1, 1, 1])?;
+    assert_eq!(results.read()?, [10.0, 14.0, 8.0]);
+    Ok(())
+}
+
+#[test]
+fn resources_in_blocks_still_run_on_the_cpu() -> slango::Result<()> {
+    assert_resources_in_blocks_still_run(&cpu_device())
 }
 
 #[cfg(feature = "neural")]
@@ -373,4 +535,33 @@ fn a_cpu_device_reads_back_times_and_groups_and_refuses_indirect_dispatches() ->
     assert_a_costly_pass_takes_longer(&device)?;
     assert_groups_end_however_their_closure_ends(&device)?;
     assert_the_device_refuses_indirect_dispatches(&device)
+}
+
+#[test]
+fn a_kernel_beside_one_with_deep_types_runs_on_the_cpu() -> slango::Result<()> {
+    assert_a_kernel_beside_one_with_deep_types_runs(&cpu_device())
+}
+
+#[test]
+fn an_optional_with_a_wrong_size_is_refused_on_the_cpu() -> slango::Result<()> {
+    assert_an_optional_with_a_wrong_size_is_refused(&cpu_device())
+}
+
+#[test]
+fn a_column_major_matrix_is_no_reason_to_refuse_a_kernel_on_the_cpu() -> slango::Result<()> {
+    let module = load(
+        &cpu_device(),
+        "[shader(\"compute\")] [numthreads(1, 1, 1)] void run(uniform float weight, uniform column_major float3x4 pose, uniform RWStructuredBuffer<float> results) { results[0] = weight; }",
+    );
+    module.kernel("run").map(|_| ())
+}
+
+#[test]
+fn a_computed_length_keeps_a_module_usable_on_the_cpu() -> slango::Result<()> {
+    assert_a_computed_length_keeps_a_module_usable(&cpu_device())
+}
+
+#[test]
+fn an_optional_with_a_flag_too_many_is_refused_on_the_cpu() -> slango::Result<()> {
+    assert_an_optional_with_a_flag_too_many_is_refused(&cpu_device())
 }

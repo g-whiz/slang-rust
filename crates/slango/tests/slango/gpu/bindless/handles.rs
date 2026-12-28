@@ -12,7 +12,8 @@ use slango::{
 use super::super::link::{link, source};
 use super::{TWO_KERNELS, assert_plain_runs, assert_refused};
 use crate::common::{
-    BLUE, BLUE_PIXEL, bindless_device, buffer, load, read, render_pipeline, texture,
+    BLUE, BLUE_PIXEL, bindless_device, buffer, left_out_parameters, load, read, render_pipeline,
+    texture, without_parameter,
 };
 
 /// A structure whose handles lie at the offsets 4 and 12, which are no
@@ -751,5 +752,60 @@ fn a_handle_at_the_path_of_an_unused_one_of_another_type_is_refused() -> slango:
         .bind("output", &output)
         .dispatch([1, 1, 1])?;
     assert_eq!(output.read()?, [1.0]);
+    Ok(())
+}
+
+/// A kernel that reads buffers through handles that a structure inherits from the
+/// base of its base, in a constant buffer and in a plain structure.
+const INHERITED: &str = r#"
+struct Base { uint first; DescriptorHandle<StructuredBuffer<uint>> input; };
+struct Middle : Base { uint add; };
+struct Derived : Middle { DescriptorHandle<StructuredBuffer<uint>> factors; };
+
+ConstantBuffer<Derived> constants;
+uniform Derived whole;
+RWStructuredBuffer<uint> output;
+
+uint sum(Derived item) { return item.input[item.first] + item.factors[0] * item.add; }
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void run()
+{
+    output[0] = sum(constants);
+    output[1] = sum(whole);
+}
+"#;
+
+#[test]
+fn inherited_handles_reach_the_shader() -> slango::Result<()> {
+    let Some(device) = bindless_device("inherited_handles_reach_the_shader") else {
+        return Ok(());
+    };
+    let mut table = ResourceTable::new(&device)?;
+    let inherited = table.add_buffer(&buffer(&device, &[4_u32, 5]))?;
+    let own = table.add_buffer(&buffer(&device, &[7_u32]))?;
+    for &left_out in left_out_parameters() {
+        let output = Buffer::<u32>::zeroed(&device, 2)?;
+        let module = load(&device, &without_parameter(INHERITED, left_out));
+        let kernel = module.kernel("run")?;
+        let mut call = kernel.call();
+        let mut expected = [75, 704];
+        let items = [("constants", 1_u32, 10_u32), ("whole", 0, 100)];
+        for ((item, first, add), sum) in items.into_iter().zip(&mut expected) {
+            if left_out == Some(item) {
+                *sum = 0;
+                continue;
+            }
+            call.set(format!("{item}.$base.$base.first"), first)
+                .handle(format!("{item}.$base.$base.input"), inherited)
+                .set(format!("{item}.$base.add"), add)
+                .handle(format!("{item}.factors"), own);
+        }
+        call.resources(&table)
+            .bind("output", &output)
+            .dispatch([1, 1, 1])?;
+        assert_eq!(output.read()?, expected, "without {left_out:?}");
+    }
     Ok(())
 }

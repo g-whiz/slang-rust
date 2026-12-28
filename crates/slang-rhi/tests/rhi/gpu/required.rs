@@ -360,6 +360,17 @@ void computeMain(uint3 thread : SV_DispatchThreadID) { derived.values[0] = deriv
     let text = refused.expect("the inherited buffer is not set");
     assert!(text.contains("the parameter `derived."), "{text}");
     assert!(text.ends_with("values` is not set"), "{text}");
+    let values = float_buffer(device, &[0.0]);
+    let refused = bind(device, &pipeline, |root| {
+        let place = root.offset_of("derived")?;
+        let mut derived = root.object(place)?;
+        let gain = derived.offset_of("gain")?;
+        derived.set_data(gain, &7.0_f32.to_le_bytes())?;
+        let inherited = derived.offset_of("$base.values")?;
+        derived.set_buffer(inherited, &values)
+    });
+    assert_eq!(refused, None);
+    assert_eq!(read(device, &values), [7.0]);
 }
 
 /// Checks that an array of numbers whose length is a link-time constant

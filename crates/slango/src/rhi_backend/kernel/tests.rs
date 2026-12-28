@@ -6,6 +6,8 @@ use crate::layout::{
     Shape, UniformBlock, Usage,
 };
 
+const MAIN: Subject<'static> = Subject::Kernel("main");
+
 fn block(paths: &[&str]) -> UniformBlock {
     UniformBlock {
         size: 16,
@@ -157,13 +159,13 @@ fn buffers_and_blocks_of_structures_at_either_scope_are_addressable() {
         in_entry_point: true,
         in_structure: false,
     };
-    assert!(check_addressable(&layout, &[GLOBAL, GLOBAL, entry]).is_ok());
+    assert!(check_addressable(&layout, &[GLOBAL, GLOBAL, entry], MAIN).is_ok());
 }
 
 #[test]
 fn a_used_resource_inside_a_plain_structure_is_an_unsupported_parameter() {
     let layout = kernel(vec![binding("params.values", Usage::Used, storage())]);
-    let error = check_addressable(&layout, &[IN_STRUCTURE]).unwrap_err();
+    let error = check_addressable(&layout, &[IN_STRUCTURE], MAIN).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::UnsupportedParameter);
     assert_eq!(
         error.to_string(),
@@ -179,7 +181,7 @@ fn a_used_constant_buffer_of_a_plain_value_or_a_pointer_is_an_unsupported_parame
             Usage::Used,
             Resource::UniformBuffer(element),
         )]);
-        let error = check_addressable(&layout, &[GLOBAL]).unwrap_err();
+        let error = check_addressable(&layout, &[GLOBAL], MAIN).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::UnsupportedParameter);
         assert_eq!(
             error.to_string(),
@@ -196,7 +198,7 @@ fn a_constant_buffer_of_a_structure_with_a_pointer_alone_is_addressable() {
         Usage::Used,
         Resource::UniformBuffer(element),
     )]);
-    assert!(check_addressable(&layout, &[GLOBAL]).is_ok());
+    assert!(check_addressable(&layout, &[GLOBAL], MAIN).is_ok());
 }
 
 #[test]
@@ -209,7 +211,7 @@ fn an_unused_parameter_that_cannot_be_addressed_is_accepted() {
             Resource::UniformBuffer(block(&["tint"])),
         ),
     ]);
-    assert!(check_addressable(&layout, &[IN_STRUCTURE, GLOBAL]).is_ok());
+    assert!(check_addressable(&layout, &[IN_STRUCTURE, GLOBAL], MAIN).is_ok());
 }
 
 #[test]

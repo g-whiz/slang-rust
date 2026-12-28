@@ -136,11 +136,13 @@
 //!
 //! # Changes from 1.0.0
 //!
-//! The code that [`generate`] returns differs for a Slang file with a
-//! `DescriptorHandle`, and the build with the feature `rhi` of [`slango`]
-//! refuses some of these files. The section of the same name in the crate
-//! documentation of `slango-macros` lists both, with what a program has to do,
-//! and the other changes of the generated items. Generate the code again,
+//! [`generate`] took a descriptor handle, the `DescriptorHandle` of Slang, for a
+//! `uint2`, and now gives it a handle type of [`slango`], such as
+//! `slango::TextureHandle`. The code that it returns therefore differs for a
+//! Slang file with a descriptor handle, and the build with the feature `rhi` of
+//! [`slango`] refuses some of these files. The section of the same name in the
+//! crate documentation of `slango-macros` lists both, with what a program has to
+//! do, and the other changes of the generated items. Generate the code again,
 //! because its hidden calls into [`slango`] changed.
 //!
 //! The generated structs of every file with a kernel or a ray generation entry

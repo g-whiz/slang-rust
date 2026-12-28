@@ -63,10 +63,15 @@ pub enum DeviceType {
     /// run time, which is `g++` on `PATH` on Linux and the Microsoft compiler
     /// of a Visual Studio that Slang finds through `vswhere` on Windows.
     /// Without that compiler, the creation of a compute pipeline fails with
-    /// the kind [`ErrorKind::Compile`](crate::ErrorKind::Compile). The device
+    /// the kind [`ErrorKind::Compile`](crate::ErrorKind::Compile). The words
+    /// `pass-through compiler not found` in its diagnostics mean that Slang found
+    /// no C++ compiler, which is a compiler on `PATH` on Linux. The device
     /// runs compute kernels only: it offers no textures, samplers, render
     /// pipelines, render passes, acceleration structures, or ray tracing
     /// pipelines.
+    ///
+    /// A shader runs with the rights of the process, so read
+    /// [CUDA and CPU devices](crate#cuda-and-cpu-devices) before you load one.
     Cpu,
     /// CUDA, the compute API of NVIDIA, which runs compute kernels on an
     /// NVIDIA GPU.
@@ -83,6 +88,9 @@ pub enum DeviceType {
     /// acceleration structures and ray tracing pipelines through OptiX, whose
     /// headers a program names with `DeviceDesc::with_optix_include_dir`.
     /// Without that feature, it offers neither.
+    ///
+    /// The crate checks only the parameters of a shader, so read
+    /// [CUDA and CPU devices](crate#cuda-and-cpu-devices) before you load one.
     Cuda,
 }
 
@@ -541,6 +549,10 @@ impl DeviceDesc {
     /// Returns the description with the closure that receives the messages of
     /// the devices that it opens, such as an error of Slang or a violation
     /// that the debug device of [`DeviceDesc::with_validation`] reports.
+    ///
+    /// On a device whose [`DeviceInfo::bindless`] is false, the closure receives
+    /// no message of Slang for a program that does not compile. The error of the
+    /// call that creates the pipeline holds the diagnostics on every device.
     ///
     /// The closure receives no message of a validation layer of the graphics
     /// API, which is the Khronos validation layer of Vulkan or the debug layer

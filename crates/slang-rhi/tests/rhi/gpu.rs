@@ -34,6 +34,9 @@ mod cuda;
 #[cfg(test)]
 mod debug;
 #[cfg(test)]
+#[cfg(any(feature = "cpu", feature = "cuda"))]
+mod elements;
+#[cfg(test)]
 mod fence;
 #[cfg(test)]
 mod indirect;
@@ -353,6 +356,7 @@ void main(uint3 thread : SV_DispatchThreadID)
     assert_eq!(error.kind(), ErrorKind::Compile);
     let diagnostics = error.diagnostics();
     assert!(diagnostics.as_str().contains("recursion"), "{diagnostics}");
+    let bindless = device.info().bindless();
     drop((program, linked, device));
     let slang_errors: Vec<Message> = messages
         .errors()
@@ -361,13 +365,12 @@ void main(uint3 thread : SV_DispatchThreadID)
         .collect();
     assert_eq!(
         slang_errors.len(),
-        1,
-        "the debug callback, which outlives the device, received the error: {slang_errors:?}"
+        usize::from(bindless),
+        "the debug callback, which outlives the device, received the error when slang-rhi compiled the kernel: {slang_errors:?}"
     );
-    assert!(
-        diagnostics.as_str().contains(&slang_errors[0].2),
-        "{diagnostics}"
-    );
+    for (_, _, text) in &slang_errors {
+        assert!(diagnostics.as_str().contains(text), "{diagnostics}");
+    }
 }
 
 #[test]

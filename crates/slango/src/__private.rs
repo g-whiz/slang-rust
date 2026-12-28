@@ -165,10 +165,10 @@ pub trait HandleElement: Copy + Into<ResourceHandle> {
 /// a structure.
 ///
 /// An implementation that does not hold to this contract cannot cause
-/// undefined behaviour, because this crate has no unsafe code, but its
-/// buffers hold wrong bytes, and a creation or a read of them, or a call that
-/// binds them, can fail. The
-/// trait is used only as a generic bound, not as a trait object.
+/// undefined behaviour in Rust code, because this crate has no unsafe code. Its
+/// buffers hold wrong bytes, though, on which a shader can act, and a creation
+/// or a read of them, or a call that binds them, can fail. The trait is used
+/// only as a generic bound, not as a trait object.
 pub trait StructElement: Copy + Send + Sync + 'static {
     /// The name of the structure in the Slang source.
     const SLANG_NAME: &'static str;

@@ -652,6 +652,9 @@
 //!   the field `resources`. Give both the table and its handles. Any other
 //!   kernel has no field for the handle, so remove it from the struct
 //!   expression.
+//! - The macro refuses a kernel that has the field `resources` for the table and
+//!   also a parameter of that name, because both would become one field. Rename
+//!   the parameter in the Slang file.
 //! - A structure of plain values with a handle was one field of the arguments,
 //!   such as `frame`. Where the arguments have no field for the handle, each
 //!   other field of the structure is now a field of its own, such as

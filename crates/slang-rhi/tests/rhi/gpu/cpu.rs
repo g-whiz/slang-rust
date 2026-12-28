@@ -19,9 +19,18 @@ use crate::common::{
     options, options_for, pipeline_entry, read, run, set_buffer, set_floats,
 };
 use crate::gpu::{
-    address, compile_session, cooperative_vector, debug, fence, indirect, places, readback,
-    required, timestamp, upload,
+    address, compile_session, cooperative_vector, debug, elements, fence, indirect, places,
+    readback, required, timestamp, upload,
 };
+
+#[cfg(test)]
+mod names;
+mod pairs;
+#[cfg(test)]
+mod pointers;
+#[cfg(test)]
+mod strings;
+mod vectors;
 
 /// Opens a CPU device and prints its adapter.
 fn cpu_device() -> (Device, Messages) {
@@ -194,6 +203,7 @@ fn a_kernel_reads_and_writes_buffers_through_their_addresses_on_the_cpu() {
     let (device, messages) = cpu_device();
     address::check_addresses(&device);
     address::check_refusals(&device);
+    address::check_unknown_size(&device);
     assert_eq!(messages.errors(), []);
 }
 
@@ -217,6 +227,14 @@ fn a_buffer_is_bound_only_at_its_place_in_the_object_on_the_cpu() {
     let (device, messages) = cpu_device();
     places::check_array_elements(&device);
     places::check_foreign_offsets(&device);
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn a_resource_in_the_element_of_a_buffer_is_refused_on_the_cpu() {
+    let (device, messages) = cpu_device();
+    elements::check_refused(&device);
+    elements::check_interface(&device);
     assert_eq!(messages.errors(), []);
 }
 

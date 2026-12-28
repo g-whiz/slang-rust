@@ -25,7 +25,9 @@ use crate::common::{
     assert_empty_dispatches_run_nothing, bytes, compiled, cuda_device, float_buffer, floats,
     link_entry, pipeline_entry, read, run, set_buffer, set_floats,
 };
-use crate::gpu::{address, compile_session, cooperative_vector, places, required, upload};
+use crate::gpu::{
+    address, compile_session, cooperative_vector, elements, places, required, upload,
+};
 
 /// A kernel that scales each value by a field of a constant buffer and adds
 /// a `uniform` parameter of its entry point.
@@ -134,6 +136,18 @@ fn a_buffer_is_bound_only_at_its_place_in_the_object_on_cuda() {
     };
     places::check_array_elements(&device);
     places::check_foreign_offsets(&device);
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn a_resource_in_the_element_of_a_buffer_is_refused_on_cuda() {
+    let Some((device, messages)) =
+        cuda_device("gpu::cuda::a_resource_in_the_element_of_a_buffer_is_refused_on_cuda")
+    else {
+        return;
+    };
+    elements::check_refused(&device);
+    elements::check_interface(&device);
     assert_eq!(messages.errors(), []);
 }
 

@@ -16,6 +16,9 @@ mod address;
 mod batch;
 mod bindless;
 mod buffer;
+#[cfg(any(feature = "cpu", feature = "cuda"))]
+#[cfg(test)]
+mod buffer_resources;
 mod call;
 #[cfg(test)]
 mod cooperative;

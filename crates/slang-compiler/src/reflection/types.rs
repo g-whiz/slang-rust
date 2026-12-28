@@ -33,6 +33,10 @@ use crate::owned::Owned;
 use crate::session::Session;
 use crate::strings::{borrowed_str, c_string};
 
+/// The number of types in the full name of a type up to which
+/// [`Type::is_absent_conditional`] reads the name.
+const MAX_NAMED_TYPES: u32 = 64;
+
 /// A type of Slang code, such as a structure, a vector, or a Slang
 /// interface, an `interface` declaration that Slang types implement.
 ///
@@ -916,6 +920,130 @@ impl<'a> Type<'a> {
         let module = |ty: Self| ty.generic_container()?.module();
         let own = module(self);
         Ok(own.is_some() && own == self.structured_buffer_of().and_then(module))
+    }
+
+    /// Returns whether the module `core` or `glsl`, which Slang ships, declares the
+    /// type, or whether Slang does not tell.
+    ///
+    /// A generic type leads to its module. The mangled name of any other type starts
+    /// with that of its module, while that of a generic type names every argument,
+    /// which can double with each level. A structured buffer, which `core` declares,
+    /// shows whether both still have this form.
+    pub(super) fn can_be_from_slang(self) -> Result<bool> {
+        const CORE: &str = "_ST4core";
+        const GLSL: &str = "_ST4glsl";
+        let Some(buffer) = self.structured_buffer_of() else {
+            return Ok(true);
+        };
+        if let Some(generic) = self.generic_container() {
+            let module = |generic: Generic<'a>| match generic.module() {
+                Some(module) => module.name(),
+                None => Ok(None),
+            };
+            let known = match buffer.generic_container() {
+                Some(generic) => module(generic)? == Some("core"),
+                None => false,
+            };
+            return Ok(!known || matches!(module(generic)?, None | Some("core" | "glsl")));
+        }
+        let Some(name) = self.mangled_name()? else {
+            return Ok(true);
+        };
+        let known = buffer
+            .mangled_name()?
+            .is_some_and(|name| name.starts_with(CORE));
+        Ok(!known || name.starts_with(CORE) || name.starts_with(GLSL))
+    }
+
+    /// Returns whether the type, a `Conditional` of the core module, is known to hold
+    /// no value.
+    ///
+    /// Slang gives the flag as 0 when it is false and when it is a constant that the
+    /// program has not set, which only the name of the type tells apart. The name of
+    /// a type with many arguments can be too long to read, so such a type counts as
+    /// one that can hold a value.
+    pub(super) fn is_absent_conditional(self) -> Result<bool> {
+        let Some(generic) = self.generic_container() else {
+            return Ok(false);
+        };
+        let Some(flag) = generic.value_parameters().next() else {
+            return Ok(false);
+        };
+        let Some(value) = self.first_type_argument()? else {
+            return Ok(false);
+        };
+        let mut rest = MAX_NAMED_TYPES;
+        Ok(generic.concrete_int_val(flag)? == 0
+            && value.has_short_name(&mut rest)?
+            && self.full_name()?.ends_with(", 0>"))
+    }
+
+    /// Returns whether at most `rest` types make up the full name of the type, each
+    /// counted as often as the name repeats it. A type whose parts Slang does not
+    /// give counts as one with a long name.
+    fn has_short_name(self, rest: &mut u32) -> Result<bool> {
+        let Some(left) = rest.checked_sub(1) else {
+            return Ok(false);
+        };
+        *rest = left;
+        let mut container = self.generic_container();
+        if container.is_none() {
+            return match self.kind() {
+                Ok(
+                    TypeKind::Scalar
+                    | TypeKind::Vector
+                    | TypeKind::Matrix
+                    | TypeKind::Struct
+                    | TypeKind::Enum
+                    | TypeKind::Interface
+                    | TypeKind::SamplerState,
+                ) => Ok(true),
+                Ok(TypeKind::Array) => match self.element_type() {
+                    Some(element) => element.has_short_name(rest),
+                    None => Ok(false),
+                },
+                _ => Ok(false),
+            };
+        }
+        while let Some(generic) = container {
+            for parameter in generic.type_parameters() {
+                let argument = generic.concrete_type(parameter)?;
+                if !argument.map_or(Ok(false), |ty| ty.has_short_name(rest))? {
+                    return Ok(false);
+                }
+            }
+            container = generic.outer_generic_container();
+        }
+        Ok(true)
+    }
+
+    /// Returns the name that Slang gives the type in generated code, or `None` for
+    /// a type without a declaration.
+    fn mangled_name(self) -> Result<Option<String>> {
+        guard::call("Type::mangled_name", || {
+            let mut out: *mut ISlangBlob = ptr::null_mut();
+            // SAFETY: `self.raw` is a live type of `self.session`, both used only
+            // on this thread, `out` is a live out-pointer, and the call runs with
+            // the Slang call guard raised.
+            let result = unsafe {
+                guard::abort_on_exception("ISession::getTypeRTTIMangledName", || {
+                    ISession::getTypeRTTIMangledName(
+                        self.session.raw().as_ptr(),
+                        self.raw.as_ptr(),
+                        &raw mut out,
+                    )
+                })
+            };
+            // SAFETY: the call returns a new blob reference or null.
+            let name = unsafe { Owned::adopt_output(out) };
+            if result.0 < 0 {
+                return Ok(None);
+            }
+            name.map(|name| {
+                blob::take_text(&name, Operation::Reflect, "the mangled name of a type")
+            })
+            .transpose()
+        })
     }
 
     /// Returns the type `StructuredBuffer` with this type as its element, or

@@ -10,10 +10,10 @@ use slang_compiler::{
 use super::device::Device;
 use super::kernel::{Kernel, LOAD};
 use super::texture::unsupported_storage_texture;
-use crate::call;
+use crate::call::{self, Subject};
 use crate::encoding;
 use crate::error::{Error, ErrorKind, Result};
-use crate::function::{FIND, FunctionModule, Generated, Mode, get_or_try_init};
+use crate::function::{FIND, FunctionModule, Generated, Key, Mode, get_or_try_init};
 use crate::layout::{
     self, Binding, Compiled, CompiledKernel, Composition, KernelLayout, Messages, Rejection,
     Resource, Source, Usage, UsageSource,
@@ -239,8 +239,9 @@ impl Module {
             cooperative_vectors,
         } in compiled.kernels
         {
+            let subject = Subject::Kernel(&layout.name);
             let rejection = ambiguous_kernel(&layout, repeated)
-                .or_else(|| rejection(&layout, cooperative_vectors, max_storage_buffers));
+                .or_else(|| rejection(subject, &layout, cooperative_vectors, max_storage_buffers));
             if let Some(rejection) = rejection {
                 rejected.push(RejectedKernel {
                     name: layout.name,
@@ -248,7 +249,7 @@ impl Module {
                 });
                 continue;
             }
-            let kernel = Kernel::create(device, &layout, spirv)?;
+            let kernel = Kernel::create(device, &layout, subject, spirv)?;
             kernels.push((layout, kernel));
         }
         let mut loaded = Loaded {
@@ -301,67 +302,67 @@ impl Module {
         })
     }
 
-    /// Creates the kernel of the Slang source `text`, which calls a function
-    /// of the module or its derivative by `mode`, from a module named `name`,
-    /// and returns it with its layout snapshot.
+    /// Creates the kernel of the Slang source `text`, which calls the function
+    /// of `key` or its derivative, from a module named `name`, and returns it
+    /// with its layout snapshot.
     pub(crate) fn generated_kernel(
         &self,
         device: &Device,
-        mode: Mode,
+        key: &Key,
         name: &str,
         text: &str,
     ) -> Result<(KernelLayout, Kernel)> {
         let functions = self.functions()?.module;
-        let module = match mode {
+        let module = match key.mode {
             Mode::Primal => functions,
             Mode::Backward => self.derivatives(functions)?,
         };
         let generated = Generated::new(module, name, text)?;
-        let (layout, _, code, _) = generated.walk(UsageSource::Metadata)?;
+        let subject = Subject::Function(&key.function);
+        let (layout, _, code, _) = generated.walk(UsageSource::Metadata, subject)?;
         let vectors = code.is_some_and(|code| code.cooperative_vectors);
-        if let Some(rejection) = rejection(&layout, vectors, device.max_storage_buffers()) {
+        if let Some(rejection) = rejection(subject, &layout, vectors, device.max_storage_buffers())
+        {
             return Err(rejection.error(LOAD));
         }
-        let spirv = layout::spirv(&generated.program, 0, generated.target, &layout.name)?;
-        let kernel = Kernel::create(device, &layout, spirv)?;
+        let spirv = layout::spirv(&generated.program, 0, generated.target, &subject)?;
+        let kernel = Kernel::create(device, &layout, subject, spirv)?;
         Ok((layout, kernel))
     }
 }
 
-/// Returns the rejection of a kernel of `layout` that uses an acceleration
+/// Returns the rejection of `subject`, a kernel of `layout` that uses an acceleration
 /// structure, a pointer, a handle, a read-write texture, or cooperative
 /// vectors, which `cooperative_vectors` tells of its code, or more than
 /// `max_storage_buffers` storage buffers, or `None` for a kernel that wgpu can
 /// run on the device with that limit.
 fn rejection(
+    subject: Subject<'_>,
     layout: &KernelLayout,
     cooperative_vectors: bool,
     max_storage_buffers: u32,
 ) -> Option<Rejection> {
-    let name = &layout.name;
     let unsupported = if let Some(path) = layout::used_acceleration_structure(&layout.bindings) {
         format!(
-            "the kernel `{name}` uses the acceleration structure `{path}`, and ray tracing needs the feature `rhi` of slango"
+            "{subject} uses the acceleration structure `{path}`, and ray tracing needs the feature `rhi` of slango"
         )
     } else if let Some(path) = layout::used_pointer(&layout.bindings, layout.immediates.as_ref()) {
         format!(
-            "the kernel `{name}` uses the pointer `{path}`, and the address of a buffer needs the feature `rhi` of slango"
+            "{subject} uses the pointer `{path}`, and the address of a buffer needs the feature `rhi` of slango"
         )
     } else if let Some(path) = unsupported_storage_texture(&layout.bindings) {
         format!(
-            "the kernel `{name}` uses the read-write texture `{path}`, and a texture that a shader writes needs the feature `rhi` of slango"
+            "{subject} uses the read-write texture `{path}`, and a texture that a shader writes needs the feature `rhi` of slango"
         )
     } else if let Some(uses) = layout::cooperative_use(&layout.bindings, cooperative_vectors) {
-        format!(
-            "the kernel `{name}` {uses}, and cooperative vectors need the feature `rhi` of slango"
-        )
+        format!("{subject} {uses}, and cooperative vectors need the feature `rhi` of slango")
     } else if layout.uses_heap {
         format!(
-            "the kernel `{name}` reaches a resource through a handle, and bindless resources need the feature `rhi` of slango"
+            "{subject} reaches a resource through a handle, and bindless resources need the feature `rhi` of slango"
         )
     } else {
         let excess = call::excess_storage_buffers(
-            format_args!("the kernel `{name}` uses"),
+            format_args!("{subject} uses"),
             used_storage_buffers(&layout.bindings),
             "",
             max_storage_buffers,

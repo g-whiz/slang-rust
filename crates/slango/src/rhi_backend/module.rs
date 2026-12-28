@@ -1,4 +1,6 @@
 use std::cell::OnceCell;
+use std::error::Error as StdError;
+use std::fmt;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -12,12 +14,13 @@ use super::kernel::Kernel;
 use super::render::no_semantic_problem;
 use super::varying::{self, LoadSource};
 use crate::__private::EmbeddedSource;
+use crate::call::Subject;
 use crate::device::DeviceType;
 use crate::error::{Error, ErrorKind, Result};
-use crate::function::{FunctionModule, Generated, Mode};
+use crate::function::{FunctionModule, Generated, Key};
 use crate::layout::{
     self, CompiledRayTracing, CompiledRender, Composition, KernelLayout, Messages, Place,
-    RayTracingEntry, RayTracingStage, Rejection, RenderStage, Semantic, Source, UsageSource,
+    RayTracingEntry, RayTracingStage, Rejection, RenderStage, Role, Semantic, Source, UsageSource,
     WalkedKernel,
 };
 use crate::link::{LinkModule, Repeated, ambiguous_kernel, no_functions};
@@ -326,9 +329,12 @@ impl Module {
             records_ray_tracing.then_some((usage, &mut walked)),
             &messages,
         )?;
+        reject_stored(&mut walked, |index, role, subject| {
+            stored_rejection(device, &program, index, role, subject)
+        });
         let (traced, ray_tracing) = ray_tracing_entry_points(walked);
         let (created, rejected) =
-            create_kernels(device, &compile, &composition, repeated, kernels)?;
+            create_kernels(device, &compile, &composition, &program, repeated, kernels)?;
         let objects = Rc::new(Objects {
             functions,
             composition,
@@ -365,22 +371,24 @@ impl Module {
         })
     }
 
-    /// Creates the kernel of the Slang source `text`, which calls a function
-    /// of the module, from a module named `name`, and returns it with its
-    /// layout snapshot. slang-rhi takes the code of Slang for a derivative as
+    /// Creates the kernel of the Slang source `text`, which calls the function
+    /// of `key`, from a module named `name`, and returns it with its layout
+    /// snapshot. slang-rhi takes the code of Slang for a derivative as
     /// that for any other kernel.
     pub(crate) fn generated_kernel(
         &self,
         device: &Device,
-        _mode: Mode,
+        key: &Key,
         name: &str,
         text: &str,
     ) -> Result<(KernelLayout, Kernel)> {
         let generated = Generated::new(self.functions()?.module, name, text)?;
-        let (layout, places, code, _) = generated.walk(usage_source(device))?;
-        let rejection = match heap_rejection(device, &layout) {
+        let subject = Subject::Function(&key.function);
+        let (layout, places, code, _) = generated.walk(usage_source(device), subject)?;
+        let stored = stored_rejection(device, &generated.program, 0, Role::Kernel, &subject)?;
+        let rejection = match stored.or_else(|| heap_rejection(device, subject, &layout)) {
             Some(rejection) => Some(rejection),
-            None => cooperative::rejection(device, &layout, code.as_ref())?,
+            None => cooperative::rejection(device, subject, &layout, code.as_ref())?,
         };
         if let Some(rejection) = rejection {
             return Err(rejection.error(LOAD));
@@ -391,6 +399,7 @@ impl Module {
             &generated.program,
             &layout,
             &places,
+            subject,
         )?;
         Ok((layout, kernel))
     }
@@ -435,25 +444,30 @@ type CreatedKernels = (Vec<(KernelLayout, Kernel)>, Vec<RejectedKernel>);
 
 /// Creates the kernel of each of `kernels`, which hold the position of a
 /// kernel in `composition` and its walk, in the session `compile` of the
-/// composition, and returns the kernels with their snapshots and the rejected
-/// ones.
+/// composition, whose program of every entry point is `program`, and returns
+/// the kernels with their snapshots and the rejected ones.
 fn create_kernels(
     device: &Device,
     compile: &CompileSession,
     composition: &Composition,
+    program: &LinkedProgram,
     repeated: &[Repeated],
     kernels: Vec<(usize, WalkedKernel)>,
 ) -> Result<CreatedKernels> {
     let mut created = Vec::new();
     let mut rejected = Vec::new();
     for (index, (snapshot, places, code, pointer)) in kernels {
+        let subject = Subject::Kernel(&snapshot.name);
+        let stored = stored_rejection(device, program, index, Role::Kernel, &subject)
+            .unwrap_or_else(|error| Some(layout::rejection(&error, Role::Kernel, &snapshot.name)));
         let rejection = match ambiguous_kernel(&snapshot, repeated)
+            .or(stored)
             .or_else(|| ray_query_rejection(device, &snapshot))
             .or_else(|| pointer_rejection(device, &snapshot.name, pointer.as_deref()))
-            .or_else(|| heap_rejection(device, &snapshot))
+            .or_else(|| heap_rejection(device, subject, &snapshot))
         {
             Some(rejection) => Some(rejection),
-            None => cooperative::rejection(device, &snapshot, code.as_ref())?,
+            None => cooperative::rejection(device, subject, &snapshot, code.as_ref())?,
         };
         if let Some(rejection) = rejection {
             rejected.push(RejectedKernel {
@@ -463,8 +477,13 @@ fn create_kernels(
             continue;
         }
         let linked = composition.link([index], &Messages::default())?;
-        let kernel = Kernel::from_program(device, compile, &linked, &snapshot, &places)?;
-        created.push((snapshot, kernel));
+        match Kernel::from_program(device, compile, &linked, &snapshot, &places, subject) {
+            Ok(kernel) => created.push((snapshot, kernel)),
+            Err(error) => rejected.push(RejectedKernel {
+                rejection: pipeline_rejection(usage_source(device), error, &snapshot.name)?,
+                name: snapshot.name,
+            }),
+        }
     }
     Ok((created, rejected))
 }
@@ -481,9 +500,9 @@ fn usage_source(device: &Device) -> UsageSource {
         }
         DeviceType::Platform => UsageSource::Metadata,
         #[cfg(feature = "cuda")]
-        DeviceType::Cuda => UsageSource::AllUsed,
+        DeviceType::Cuda => UsageSource::AllUsedWithoutStored,
         #[cfg(feature = "cpu")]
-        DeviceType::Cpu => UsageSource::AllUsed,
+        DeviceType::Cpu => UsageSource::AllUsedWithoutStored,
     }
 }
 
@@ -502,6 +521,22 @@ fn without_rendering(name: String, stage: RenderStage, error: &Error) -> Compile
         stage,
         usable: Err(rejection),
     }
+}
+
+/// Returns the rejection of the kernel `name` from `error`, the failure to create
+/// its pipeline, when slang-rhi refused the kernel on a device that stores a
+/// resource in memory as an address, whose parameters slang-rhi searches as well.
+/// The rejection has the text of slang-rhi. Any other error fails the load and
+/// returns as it is.
+fn pipeline_rejection(usage: UsageSource, error: Error, name: &str) -> Result<Rejection> {
+    if usage != UsageSource::AllUsedWithoutStored || error.kind() != ErrorKind::Unsupported {
+        return Err(error);
+    }
+    let mut rejection = layout::rejection(&error, Role::Kernel, name);
+    if let Some(source) = StdError::source(&error) {
+        rejection.detail = format!("{}: {source}", rejection.detail);
+    }
+    Ok(rejection)
 }
 
 /// Returns the rejection of a kernel of `layout` that uses an acceleration
@@ -537,17 +572,75 @@ fn pointer_rejection(device: &Device, name: &str, pointer: Option<&str>) -> Opti
     })
 }
 
-/// Returns the rejection of a kernel of `layout` that reaches a resource
-/// through a handle on a device without bindless resources, or `None` for a
-/// kernel that the device can run.
-fn heap_rejection(device: &Device, layout: &KernelLayout) -> Option<Rejection> {
+/// Returns the rejection of the entry point of `role` at the position `index`
+/// of `program`, when one of its parameters leads to a resource in memory and
+/// `device` stores such a resource as an address, which the code follows, or
+/// `None` for an entry point that the device can run. The rejection names the
+/// owner of the parameter as `subject` gives it.
+fn stored_rejection(
+    device: &Device,
+    program: &LinkedProgram,
+    index: usize,
+    role: Role,
+    subject: &dyn fmt::Display,
+) -> Result<Option<Rejection>> {
+    if usage_source(device) != UsageSource::AllUsedWithoutStored {
+        return Ok(None);
+    }
+    address_rejection(program, index, role, subject)
+}
+
+/// Returns what [`stored_rejection`] does on a device that stores a resource in
+/// memory as an address.
+fn address_rejection(
+    program: &LinkedProgram,
+    index: usize,
+    role: Role,
+    subject: &dyn fmt::Display,
+) -> Result<Option<Rejection>> {
+    let target = program.session().target_index(0).map_err(Error::compile)?;
+    let detail = layout::stored_resource(program, target, index, role, subject)?;
+    Ok(detail.map(|detail| Rejection {
+        kind: ErrorKind::UnsupportedParameter,
+        detail,
+        diagnostics: Diagnostics::default(),
+    }))
+}
+
+/// Replaces each usable record among `walked`, the walk of the entry points of
+/// ray tracing stages of a program, by the rejection that `reject` returns for
+/// its position, its role, and its subject, or by one with the error of `reject`,
+/// so that the other entry points of the program stay usable.
+fn reject_stored(
+    walked: &mut [RayTracingEntry],
+    reject: impl Fn(usize, Role, &dyn fmt::Display) -> Result<Option<Rejection>>,
+) {
+    for (index, record, _) in walked {
+        if record.usable.is_err() {
+            continue;
+        }
+        let role = Role::RayTracing(record.stage);
+        let subject = role.subject(&record.name);
+        let rejection = reject(*index, role, &subject)
+            .unwrap_or_else(|error| Some(layout::rejection(&error, role, &record.name)));
+        if let Some(rejection) = rejection {
+            record.usable = Err(rejection);
+        }
+    }
+}
+
+/// Returns the rejection of `subject`, a kernel of `layout` that reaches a
+/// resource through a handle on a device without bindless resources, or `None`
+/// for a kernel that the device can run.
+fn heap_rejection(
+    device: &Device,
+    subject: Subject<'_>,
+    layout: &KernelLayout,
+) -> Option<Rejection> {
     let lack = device.lacks_bindless().filter(|_| layout.uses_heap)?;
     Some(Rejection {
         kind: ErrorKind::Unsupported,
-        detail: format!(
-            "the kernel `{}` reaches a resource through a handle, and {lack}",
-            layout.name
-        ),
+        detail: format!("{subject} reaches a resource through a handle, and {lack}"),
         diagnostics: Diagnostics::default(),
     })
 }

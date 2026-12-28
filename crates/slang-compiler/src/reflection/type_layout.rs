@@ -16,7 +16,7 @@ use slang_compiler_sys::{
 };
 
 use super::{
-    BindingRanges, DescriptorSets, LayoutSize, LayoutUnits, Positions, Type, TypeKind,
+    BindingRanges, DescriptorSets, LayoutSize, LayoutUnits, Positions, Type, TypeKind, Variable,
     VariableLayout, count, index, out_of_range, signed, signed_index,
 };
 use crate::enums::{MatrixLayoutMode, ParameterCategory};
@@ -24,6 +24,9 @@ use crate::error::{Error, ErrorKind, Operation, Result};
 use crate::guard;
 use crate::session::Session;
 use crate::strings::c_string;
+
+/// The name that Slang gives the base of a structure that inherits.
+const BASE: &str = "$base";
 
 /// The layout of one type for one use: its size in each parameter category
 /// and the layouts of its fields, elements, and bindings.
@@ -354,6 +357,84 @@ impl<'a> TypeLayout<'a> {
         }
     }
 
+    /// Returns whether reflection shows an empty structure for a type of Slang whose
+    /// values can hold more, such as an address.
+    ///
+    /// Slang describes several types of its own as structures without fields, among
+    /// them `NativeString`, `NativeRef<T>`, `DifferentialPair<T>`,
+    /// `DifferentialPtrPair<T>`, `HitObject`, `TensorView<T>`, and `CoopVec<T, N>`.
+    /// On a target for the CPU or for CUDA, a value of such a type can hold an
+    /// address that the code follows, or a resource, which is an address there. A
+    /// caller that looks for addresses in a type takes one of these for a holder of
+    /// an address.
+    ///
+    /// Reflection also gives most of these types the size 0, while the generated
+    /// code gives them a size. The code then reads the values after such a type, and
+    /// the later elements of a buffer, from other places than reflection shows. This
+    /// is so for a `CoopVec` too, although it holds only numbers. A `TensorView` is
+    /// not affected, because reflection shows its size.
+    ///
+    /// Every type without fields of the modules `core` and `glsl` of Slang counts,
+    /// except for these, which hold no address and have no size in the generated
+    /// code:
+    ///
+    /// - A `Conditional<T, false>`, which holds no value, unless more than 64 types
+    ///   make up its `T`. The layout of a `Conditional<T, true>` is that of its `T`.
+    /// - A `Tuple<>`. The layout of any other `Tuple` has a field for each part.
+    ///
+    /// An empty structure of the shader does not count, whatever its name is,
+    /// unless its module or, for an `extern` or `export` structure without type
+    /// parameters, its outermost namespace is named `core` or `glsl`.
+    ///
+    /// # Examples
+    ///
+    /// This example tells whether a structure or one of its fields hides what it
+    /// holds:
+    ///
+    /// ```
+    /// use slang_compiler::reflection::TypeLayout;
+    ///
+    /// fn hides(layout: TypeLayout<'_>) -> slang_compiler::Result<bool> {
+    ///     if layout.hides_contents()? {
+    ///         return Ok(true);
+    ///     }
+    ///     for field in layout.field_layouts().filter_map(|field| field.type_layout()) {
+    ///         if hides(field)? {
+    ///             return Ok(true);
+    ///         }
+    ///     }
+    ///     Ok(false)
+    /// }
+    /// # let _ = hides;
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns an error of kind [`ErrorKind::InvalidUtf8`] when the name of the type
+    /// is not valid UTF-8.
+    ///
+    /// # Panics
+    ///
+    /// Panics when it is called while another call of this crate into Slang
+    /// is in progress on the same thread, because Slang is not reentrant. Only
+    /// code that Slang calls back during such a call can do that.
+    pub fn hides_contents(self) -> Result<bool> {
+        if self.kind().ok() != Some(TypeKind::Struct) || self.field_layouts().next().is_some() {
+            return Ok(false);
+        }
+        let Some(ty) = self.ty() else {
+            return Ok(true);
+        };
+        if !ty.can_be_from_slang()? {
+            return Ok(false);
+        }
+        Ok(match ty.name()? {
+            Some("Tuple") => false,
+            Some("Conditional") => !ty.is_absent_conditional()?,
+            _ => true,
+        })
+    }
+
     /// Returns the variable layout of the field at `position` among
     /// [`TypeLayout::field_layouts`], or `None` when Slang returns no layout
     /// for it.
@@ -437,9 +518,14 @@ impl<'a> TypeLayout<'a> {
     /// The name can name the field through the declarations that contain it,
     /// with `.` or `::` between the parts, such as `Outer::field`.
     ///
-    /// For a structure that inherits from another one, the call crashes the
-    /// process inside Slang, whether or not the field exists. Compare the names
-    /// of the fields that [`TypeLayout::field_layouts`] returns instead.
+    /// The parts of a `Tuple` and of an `Optional` are fields without a name, so the
+    /// call returns `None` for every name in the layout of one.
+    ///
+    /// The base of a structure that inherits is a field of the layout with the name
+    /// `$base`, and the fields that it declares have positions in the layout of that
+    /// field only. The call fails for the name of an inherited field, so look it up
+    /// in the layout of `$base`. A name through the declarations that contain a field
+    /// fails for such a structure too.
     ///
     /// # Examples
     ///
@@ -463,7 +549,8 @@ impl<'a> TypeLayout<'a> {
     /// # Errors
     ///
     /// Returns an error of kind [`ErrorKind::InvalidArgument`] when `name`
-    /// contains a NUL byte, which Slang cannot take, and an error of kind
+    /// contains a NUL byte, which Slang cannot take, or when the structure inherits
+    /// the field or inherits at all and `name` has a `.` or a `::`, and an error of kind
     /// [`ErrorKind::Internal`] when Slang reports a negative position other
     /// than the -1 of a name that it does not find.
     ///
@@ -473,7 +560,23 @@ impl<'a> TypeLayout<'a> {
     /// is in progress on the same thread, because Slang is not reentrant. Only
     /// code that Slang calls back during such a call can do that.
     pub fn find_field_index_by_name(self, name: &str) -> Result<Option<usize>> {
+        let text = name;
         let name = c_string(name, Operation::Reflect, "the field name")?;
+        let names = self.field_names()?;
+        if names.contains(&None) {
+            return Ok(None);
+        }
+        if names.first() == Some(&Some(BASE)) {
+            let position = names.iter().position(|&found| found == Some(text));
+            if position.is_none() && (text.contains(['.', ':']) || self.inherits_field(text)?) {
+                return Err(
+                    Error::new(ErrorKind::InvalidArgument, Operation::Reflect).with_detail(format!(
+                        "the structure inherits, and `{text}` is not the name of a field that it declares itself, so look up an inherited field in the layout of the field `{BASE}`"
+                    )),
+                );
+            }
+            return Ok(position);
+        }
         let raw = guard::call("TypeLayout::find_field_index_by_name", || {
             // SAFETY: as for `ty`, and `name` is a C string that lives until
             // the call returns, which Slang reads to its NUL byte because the
@@ -496,6 +599,32 @@ impl<'a> TypeLayout<'a> {
             return Ok(None);
         }
         signed(raw, "the field position").map(Some)
+    }
+
+    /// Returns the name of each field, or `None` for a field without one.
+    fn field_names(self) -> Result<Vec<Option<&'a str>>> {
+        self.field_layouts()
+            .map(|field| field.variable().map_or(Ok(None), Variable::name))
+            .collect()
+    }
+
+    /// Returns whether a structure that this one inherits from, at any level,
+    /// declares the field `name`.
+    fn inherits_field(self, name: &str) -> Result<bool> {
+        let mut layout = self;
+        while layout.field_names()?.first() == Some(&Some(BASE)) {
+            let Some(base) = layout
+                .field_layout(0)?
+                .and_then(VariableLayout::type_layout)
+            else {
+                break;
+            };
+            if base.field_names()?.contains(&Some(name)) {
+                return Ok(true);
+            }
+            layout = base;
+        }
+        Ok(false)
     }
 
     /// Returns the layout of the elements of an array, vector, matrix,

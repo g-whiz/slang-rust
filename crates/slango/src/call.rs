@@ -795,6 +795,8 @@ impl<'a> Call<'a> {
     /// - An element of a structured buffer is an interface, or holds a handle in
     ///   a `Tuple` or an `Optional`. A `uint2` or a `uint64_t` in a `Tuple`
     ///   counts as a handle, because Slang shows both alike.
+    /// - A link gives a handle, a `uint2`, or a `uint64_t` for a `type_param` or an
+    ///   `extern` type.
     /// - A pointer leads to a handle.
     ///
     /// Declare a structure with the handles as its fields instead.

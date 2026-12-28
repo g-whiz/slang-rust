@@ -8,6 +8,7 @@ use std::collections::HashSet;
 use std::fmt::{Debug, Write as _};
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::time::{Duration, Instant};
 
 use slang_compiler::reflection::{
     BindingType, Decl, DeclKind, EntryPointLayout, Function, LayoutSize, ModifierId, ProgramLayout,
@@ -15,7 +16,7 @@ use slang_compiler::reflection::{
 };
 use slang_compiler::{
     BindingIndex, BindingSpace, CompileTarget, Component, ErrorKind, GlobalSession, LinkedProgram,
-    MatrixLayoutMode, Operation, ParameterCategory, Session, Stage, Target,
+    MatrixLayoutMode, Operation, ParameterCategory, Session, Stage, Target, Toggle,
 };
 
 use super::support::scratch_dir;
@@ -2163,5 +2164,332 @@ fn a_structure_at_the_level_of_a_module_with_the_name_of_a_core_type_is_no_core_
         assert_eq!(local, expected, "{content}");
         let imported = told_types(&own, parameters);
         assert_eq!(imported, expected, "imported: {content}");
+    }
+}
+
+/// Returns the names of the fields of the structure `Fields` of `source` whose
+/// contents the layout for `format` hides.
+fn hiding_fields(format: CompileTarget, source: &str) -> Vec<String> {
+    let global = GlobalSession::builder()
+        .glsl(Toggle::On)
+        .build()
+        .expect("Slang creates a global session");
+    let session = Session::builder(&global)
+        .target(Target::new(format))
+        .build()
+        .expect("Slang creates a session");
+    let source = format!(
+        "{source}\nStructuredBuffer<Fields> held;\nRWStructuredBuffer<float> results;\n[shader(\"compute\")]\n[numthreads(1, 1, 1)]\nvoid process() {{ results[0] = 1.0; }}\n"
+    );
+    let program = link(&session, "hiding", &source, "process");
+    let layout = program
+        .layout(session.target_index(0).expect("a target"))
+        .expect("Slang lays out the program")
+        .into_value();
+    let globals = layout
+        .global_params_var_layout()
+        .and_then(VariableLayout::type_layout)
+        .expect("the global parameters");
+    globals
+        .element_type_layout()
+        .unwrap_or(globals)
+        .field_layouts()
+        .find_map(|field| field.type_layout()?.element_type_layout())
+        .expect("the element of the buffer")
+        .field_layouts()
+        .filter(|field| {
+            let layout = field.type_layout().expect("a layout");
+            layout.hides_contents().expect("a name in UTF-8")
+        })
+        .map(|field| {
+            let variable = field.variable().expect("a variable");
+            variable.name().expect("UTF-8").expect("a name").to_owned()
+        })
+        .collect()
+}
+
+const ADDRESS_TARGETS: [CompileTarget; 3] = [
+    CompileTarget::ShaderHostCallable,
+    CompileTarget::CudaSource,
+    CompileTarget::Ptx,
+];
+
+#[test]
+fn the_types_of_slang_that_reflection_shows_as_empty_hide_their_contents() {
+    const TYPES: [&str; 13] = [
+        "NativeString",
+        "NativeRef<float>",
+        "DifferentialPair<float>",
+        "DifferentialPair<D>",
+        "DifferentialPtrPair<P>",
+        "NullPtr",
+        "HitObject",
+        "RayQuery<0>",
+        "UntypedResourceHandle",
+        "UntypedSamplerHandle",
+        "TensorView<float>",
+        "TorchTensor<float>",
+        "CoopVec<float, 4>",
+    ];
+    let fields: Vec<_> = TYPES
+        .iter()
+        .enumerate()
+        .map(|(index, ty)| format!("{ty} field{index};"))
+        .collect();
+    let source = format!(
+        "struct D : IDifferentiable {{ float a; no_diff StructuredBuffer<float> s; }};
+struct P : IDifferentiablePtrType {{ typealias Differential = P; float* p; }};
+struct Fields {{ {} }};",
+        fields.join(" ")
+    );
+    let expected: Vec<_> = (0..TYPES.len())
+        .map(|index| format!("field{index}"))
+        .collect();
+    for format in ADDRESS_TARGETS {
+        assert_eq!(hiding_fields(format, &source), expected, "{format:?}");
+    }
+}
+
+#[test]
+fn empty_types_of_the_shader_and_types_that_reflection_describes_hide_nothing() {
+    const SOURCE: &str = "
+namespace Own
+{
+    struct NativeString { int getLength() { return 1; } void* getBuffer() { return nullptr; } }
+    struct NativeRef<T> {}
+    struct DifferentialPair<T> {}
+}
+struct Empty {}
+struct Generic<T> {}
+struct Fields
+{
+    Own::NativeString own_text;
+    Own::NativeRef<NativeString> own_reference;
+    Own::DifferentialPair<float> own_pair;
+    Empty empty;
+    Generic<NativeString> generic;
+    Conditional<NativeString, false> absent;
+    Conditional<float, true> present;
+    Tuple<> none;
+    Tuple<float, NativeString> tuple;
+    Optional<float> maybe;
+    StructuredBuffer<float> buffer;
+    Atomic<uint> count;
+    void* pointer;
+    float number;
+};";
+    for format in ADDRESS_TARGETS {
+        assert!(hiding_fields(format, SOURCE).is_empty(), "{format:?}");
+    }
+}
+
+#[test]
+fn an_empty_generic_structure_in_a_namespace_with_the_name_of_a_module_of_slang_hides_nothing() {
+    for namespace in ["core", "glsl"] {
+        let source = format!(
+            "
+namespace {namespace}
+{{
+    public struct Plain<T> {{}}
+    public extern struct Open<T> {{}}
+    public export struct Given<T> {{}}
+}}
+struct Fields
+{{
+    {namespace}::Plain<NativeString> plain;
+    {namespace}::Open<NativeString> open;
+    {namespace}::Given<NativeString> given;
+    NativeString text;
+}};"
+        );
+        for format in ADDRESS_TARGETS {
+            let hiding = hiding_fields(format, &source);
+            assert_eq!(hiding, ["text"], "{namespace}, {format:?}");
+        }
+    }
+}
+
+#[test]
+fn an_empty_type_of_the_module_glsl_hides_its_contents() {
+    const SOURCE: &str = "import glsl;\nstruct Fields { atomic_uint count; float number; };";
+    assert_eq!(hiding_fields(CompileTarget::Spirv, SOURCE), ["count"]);
+}
+
+#[test]
+fn an_empty_type_with_arguments_that_double_with_each_level_is_told_quickly() {
+    const LEVELS: usize = 26;
+    const LIMIT: Duration = Duration::from_secs(5);
+    let nodes: Vec<_> = (0..LEVELS)
+        .map(|level| {
+            format!(
+                "struct Node{level}<T> {{ Empty<T> empty; NativeRef<T> reference; Conditional<T, false> absent; Node{}<Two<T, T>>* next; }};\n",
+                level + 1
+            )
+        })
+        .collect();
+    let source = format!(
+        "struct Two<T, U> {{ int a; }};
+struct Empty<T> {{}};
+struct Node{LEVELS}<T> {{ Empty<T> empty; NativeRef<T> reference; Conditional<T, false> absent; }};
+{}StructuredBuffer<Node0<float>> nodes;
+RWStructuredBuffer<float> results;
+[shader(\"compute\")]
+[numthreads(1, 1, 1)]
+void process() {{ results[0] = 1.0; }}
+",
+        nodes.concat()
+    );
+    let global = GlobalSession::new().expect("Slang creates a global session");
+    let session = Session::builder(&global)
+        .target(Target::new(CompileTarget::ShaderHostCallable))
+        .build()
+        .expect("Slang creates a session");
+    let program = link(&session, "doubling", &source, "process");
+    let layout = program
+        .layout(session.target_index(0).expect("a target"))
+        .expect("Slang lays out the program")
+        .into_value();
+    let globals = layout
+        .global_params_var_layout()
+        .and_then(VariableLayout::type_layout)
+        .expect("the global parameters");
+    let mut node = globals
+        .element_type_layout()
+        .unwrap_or(globals)
+        .field_layouts()
+        .find_map(|field| field.type_layout()?.element_type_layout())
+        .expect("the element of the buffer");
+    for _ in 0..LEVELS {
+        let next = node.field_layouts().next_back().expect("the field `next`");
+        node = next
+            .type_layout()
+            .and_then(TypeLayout::element_type_layout)
+            .expect("the next node");
+    }
+    let start = Instant::now();
+    let hides: Vec<_> = node
+        .field_layouts()
+        .take(3)
+        .map(|field| {
+            let layout = field.type_layout().expect("a layout");
+            layout.hides_contents().expect("a name in UTF-8")
+        })
+        .collect();
+    let taken = start.elapsed();
+    assert_eq!(hides, [false, true, true]);
+    assert!(taken < LIMIT, "{taken:?}");
+}
+
+#[test]
+fn a_part_without_a_name_is_not_found_by_a_name() {
+    const SOURCE: &str = r"
+struct Plain { float b; float c; };
+uniform Tuple<float, float> pair;
+uniform Optional<float> maybe;
+uniform Plain plain;
+";
+    let global = GlobalSession::new().expect("Slang creates a global session");
+    for format in [CompileTarget::Spirv, CompileTarget::CppSource] {
+        let session = Session::builder(&global)
+            .target(Target::new(format))
+            .build()
+            .expect("Slang creates a session");
+        let module = session
+            .load_module_from_source("unnamed", "unnamed.slang", SOURCE)
+            .expect("the source compiles")
+            .into_value();
+        let layout = module
+            .layout(session.target_index(0).expect("a target"))
+            .expect("Slang lays out the module")
+            .into_value();
+        let globals = layout
+            .global_params_var_layout()
+            .and_then(VariableLayout::type_layout)
+            .expect("the global parameters");
+        for (parameter, field, position) in [
+            ("pair", "missing", None),
+            ("pair", "_0", None),
+            ("maybe", "hasValue", None),
+            ("plain", "c", Some(1)),
+            ("plain", "Plain::c", Some(1)),
+        ] {
+            let found = globals
+                .element_type_layout()
+                .unwrap_or(globals)
+                .field_layouts()
+                .find(|found| {
+                    let variable = found.variable();
+                    variable.and_then(|variable| variable.name().ok().flatten()) == Some(parameter)
+                })
+                .and_then(VariableLayout::type_layout)
+                .expect("the module declares the parameter")
+                .find_field_index_by_name(field)
+                .expect("the name has no NUL byte");
+            assert_eq!(found, position, "{parameter}.{field} for {format:?}");
+        }
+    }
+}
+
+#[test]
+fn a_field_of_a_structure_that_inherits_is_found_or_named_as_inherited() {
+    const SOURCE: &str = r"
+struct Base { float x; float both; };
+struct Mid : Base { float2 m; uint8_t t; };
+struct Derived : Mid { float y; float both; };
+uniform Derived subject;
+";
+    let global = GlobalSession::new().expect("Slang creates a global session");
+    for (format, y, both) in [
+        (CompileTarget::Spirv, 32, 36),
+        (CompileTarget::CppSource, 20, 24),
+    ] {
+        let session = Session::builder(&global)
+            .target(Target::new(format))
+            .build()
+            .expect("Slang creates a session");
+        let module = session
+            .load_module_from_source("inherits", "inherits.slang", SOURCE)
+            .expect("the source compiles")
+            .into_value();
+        let layout = module
+            .layout(session.target_index(0).expect("a target"))
+            .expect("Slang lays out the module")
+            .into_value();
+        let globals = layout
+            .global_params_var_layout()
+            .and_then(VariableLayout::type_layout)
+            .expect("the global parameters");
+        let inner = |layout: TypeLayout<'_>, position: usize| {
+            let field = layout.field_layout(position).expect("no failure");
+            let field = field.expect("the field exists");
+            field.offset(ParameterCategory::Uniform).amount
+        };
+        let derived = globals
+            .element_type_layout()
+            .unwrap_or(globals)
+            .field_layouts()
+            .next()
+            .and_then(VariableLayout::type_layout)
+            .expect("the module declares the parameter");
+        for (name, position, offset) in [("$base", 0, 0), ("y", 1, y), ("both", 2, both)] {
+            let found = derived.find_field_index_by_name(name).expect(name);
+            assert_eq!(found, Some(position), "{name} for {format:?}");
+            assert_eq!(
+                inner(derived, position),
+                LayoutSize::Finite(offset),
+                "{name}"
+            );
+        }
+        for name in ["x", "m", "t", "Derived::y", "Base.x"] {
+            let error = derived.find_field_index_by_name(name).expect_err(name);
+            assert_eq!(error.kind(), ErrorKind::InvalidArgument, "{name}: {error}");
+            assert!(error.to_string().contains("$base"), "{name}: {error}");
+        }
+        assert_eq!(
+            derived
+                .find_field_index_by_name("missing")
+                .expect("no failure"),
+            None
+        );
     }
 }

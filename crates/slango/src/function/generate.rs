@@ -54,10 +54,10 @@ pub(super) enum Form {
 /// differ between two calls of functions of one module, under which the
 /// module keeps the kernel.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(super) struct Key {
+pub(crate) struct Key {
     /// The name of the function.
-    pub(super) function: String,
-    pub(super) mode: Mode,
+    pub(crate) function: String,
+    pub(crate) mode: Mode,
     /// The form of the argument of each parameter, in the order of the
     /// parameters.
     pub(super) arguments: Vec<Form>,

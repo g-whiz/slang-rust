@@ -568,13 +568,13 @@ float twice(float x) { return x + x; }
 "#;
 
 /// Asserts that `result` is an error of kind [`ErrorKind::Unsupported`]
-/// because the kernel `kernel` uses the buffer `raw`.
-fn assert_raw_is_unsupported<T: std::fmt::Debug>(result: slango::Result<T>, kernel: &str) {
+/// because `subject`, a kernel or a function, uses the buffer `raw`.
+fn assert_raw_is_unsupported<T: std::fmt::Debug>(result: slango::Result<T>, subject: &str) {
     let error = result.expect_err("the device cannot bind the buffer");
     assert_eq!(error.kind(), ErrorKind::Unsupported, "{error}");
     let text = error.to_string();
     assert!(
-        text.contains(kernel) && text.contains("uses the byte-address buffer `raw`"),
+        text.contains(&format!("{subject} uses the byte-address buffer `raw`")),
         "{text}"
     );
 }
@@ -613,7 +613,7 @@ fn only_what_reads_a_byte_address_buffer_is_refused() -> slango::Result<()> {
         assert_eq!(error.kind(), ErrorKind::InvalidArgument, "{error}");
     } else {
         assert_raw_is_unsupported(module.kernel("readRaw"), "the kernel `readRaw`");
-        assert_raw_is_unsupported(call_with_three(&module, "peek"), "`peek`");
+        assert_raw_is_unsupported(call_with_three(&module, "peek"), "the function `peek`");
     }
     Ok(())
 }
@@ -628,7 +628,10 @@ pub(super) fn assert_a_byte_address_buffer_refuses_every_kernel_and_function(dev
         assert_raw_is_unsupported(module.kernel(name), &format!("the kernel `{name}`"));
     }
     for name in ["peek", "twice"] {
-        assert_raw_is_unsupported(call_with_three(&module, name), &format!("`{name}`"));
+        assert_raw_is_unsupported(
+            call_with_three(&module, name),
+            &format!("the function `{name}`"),
+        );
     }
 }
 

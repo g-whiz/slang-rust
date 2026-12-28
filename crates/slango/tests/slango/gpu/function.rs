@@ -787,7 +787,12 @@ fn a_function_with_a_global_that_no_call_can_give_fails_at_its_call() -> slango:
         .run()
         .expect_err("no kernel can have the texture");
     assert_eq!(error.kind(), ErrorKind::UnsupportedParameter, "{error}");
-    assert!(error.to_string().contains("`line`"), "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("the parameter `line` of the function `look` is "),
+        "{error}"
+    );
     Ok(())
 }
 

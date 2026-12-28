@@ -112,11 +112,18 @@ impl ShaderProgram {
         &self.entry_point_records
     }
 
+    /// Checks that no parameter of the program leads to memory with a resource in
+    /// it, or has a value whose size or place Slang hides or reports wrongly, on a
+    /// device that takes resources as addresses.
+    pub(crate) fn check_stored_resources(&self, operation: Operation) -> Result<()> {
+        self.parameters.check_stored_resources(operation)
+    }
+
     /// Checks that the device offers bindless resources when the generated
     /// code of the program reaches a resource through a handle.
     ///
-    /// A failure to compile the code passes, because the creation of the pipeline
-    /// then reports it with its diagnostics.
+    /// The check generates the code on a device without them, so it returns the
+    /// failure to compile it as that of `operation`.
     pub(crate) fn check_heap(&self, operation: Operation) -> Result<()> {
         if self.device.info().bindless() {
             return Ok(());
@@ -556,7 +563,10 @@ impl Device {
     /// Returns an error of kind
     /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported) when the code
     /// reaches a resource through a `DescriptorHandle` and
-    /// [`DeviceInfo::bindless`](crate::DeviceInfo::bindless) is false.
+    /// [`DeviceInfo::bindless`](crate::DeviceInfo::bindless) is false, or when
+    /// the device is of the type CPU or CUDA and a parameter holds, or leads to
+    /// memory that holds, a type that
+    /// [CUDA and CPU devices](crate#cuda-and-cpu-devices) lists for that place.
     pub fn create_compute_pipeline(&self, program: &ShaderProgram) -> Result<ComputePipeline> {
         if program.device.as_non_null() != self.as_non_null() {
             return Err(Error::invalid(
@@ -572,6 +582,7 @@ impl Device {
         };
         let (max_size, max_threads) = self.thread_group_limits();
         check_thread_group_size(size, max_size, max_threads)?;
+        program.check_stored_resources(Operation::CreateComputePipeline)?;
         program.check_heap(Operation::CreateComputePipeline)?;
         let desc = slang_rhi_sys::ComputePipelineDesc {
             program: program.raw.as_ptr(),
@@ -606,13 +617,16 @@ impl Device {
 /// Returns an error of `operation` when `heap`, which says whether code reads the
 /// bindless heap, does not let a device without bindless resources run the code.
 ///
-/// A failure other than one to compile the code is returned, because it leaves
-/// unknown whether the code reads through a handle.
+/// A failure to compile the code is returned with its diagnostics, because Slang
+/// names the cause, such as a compiler that it does not find, only for the first
+/// attempt to compile a program.
 fn refuse_heap(heap: slang_compiler::Result<HeapUse>, operation: Operation) -> Result<()> {
     match heap {
         Ok(HeapUse::Reads) => check_feature(false, "Bindless", operation),
         Ok(HeapUse::None) => Ok(()),
-        Err(error) if error.kind() == slang_compiler::ErrorKind::Compile => Ok(()),
+        Err(error) if error.kind() == slang_compiler::ErrorKind::Compile => {
+            Err(Error::compile(operation, &error))
+        }
         Err(error) => Err(Error::slang(operation, error)),
     }
 }
@@ -646,7 +660,19 @@ mod tests {
                     .expect_err("the call fails")
             };
             refuse_heap(Ok(HeapUse::None), OPERATION).expect("the code reads no handle");
-            refuse_heap(Err(load("broken")), OPERATION).expect("the pipeline reports it");
+            let first = load("broken");
+            let diagnostics = first.diagnostics().clone();
+            assert!(diagnostics.as_str().contains("missing"), "{diagnostics}");
+            let error = refuse_heap(Err(first), OPERATION).expect_err("the code does not compile");
+            assert_eq!(error.kind(), ErrorKind::Compile);
+            assert_eq!(error.operation(), OPERATION);
+            assert_eq!(error.diagnostics(), &diagnostics);
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "cannot create a compute pipeline: Slang cannot generate the code of the program:\n{diagnostics}"
+                )
+            );
             let error = refuse_heap(Ok(HeapUse::Reads), OPERATION).expect_err("a handle is read");
             assert_eq!(error.kind(), ErrorKind::Unsupported);
             let error = refuse_heap(Err(load("a\0b")), OPERATION).expect_err("the use is unknown");

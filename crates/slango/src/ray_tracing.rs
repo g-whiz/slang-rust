@@ -551,7 +551,9 @@ impl RayTracingPipelineBuilder<'_> {
     ///   which a trace does not write, or cooperative vectors, which only a
     ///   kernel takes, or a parameter of a kind that this crate does not
     ///   support. On Direct3D 12, cooperative vectors that meet no matrix are
-    ///   plain vectors, which the pipeline accepts.
+    ///   plain vectors, which the pipeline accepts. On a CUDA device, it is also
+    ///   the kind when a global parameter leads to a resource in memory, as
+    ///   [`Module::kernel`](crate::Module::kernel) describes.
     /// - [`ErrorKind::Compile`] when Slang failed on a named entry point
     ///   while the module was loaded, or slang-rhi cannot compile the entry
     ///   points together or create the pipeline from them.

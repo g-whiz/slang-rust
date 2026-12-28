@@ -18,6 +18,17 @@ use super::batch::rhi::{
     assert_a_batch_keeps_the_buffers_of_its_commands,
     assert_commands_run_in_the_order_of_their_recording,
 };
+use super::buffer_resources::{
+    assert_a_computed_length_keeps_a_module_usable,
+    assert_a_kernel_beside_one_with_deep_types_runs,
+    assert_a_moved_field_behind_a_pointer_is_refused,
+    assert_a_parameter_with_a_hidden_size_is_refused, assert_a_refused_kernel_needs_no_code,
+    assert_an_optional_with_a_flag_too_many_is_refused,
+    assert_an_optional_with_a_wrong_size_is_refused,
+    assert_kernels_and_functions_refuse_a_resource_in_memory,
+    assert_links_refuse_a_type_with_a_resource_in_memory, assert_resources_in_blocks_still_run,
+    assert_separate_fields_make_a_pair, assert_values_with_a_wrong_alignment_are_refused,
+};
 use super::cooperative::{
     assert_a_byte_address_buffer_refuses_every_kernel_and_function,
     assert_vectors_without_a_matrix_run,
@@ -73,6 +84,109 @@ fn a_module_with_render_entry_points_loads_its_kernels_on_cuda() {
         return;
     };
     assert_a_module_with_render_entry_points_loads_its_kernels(&device, "CUDA");
+}
+
+#[test]
+fn a_resource_in_the_memory_of_a_buffer_is_refused_on_cuda() {
+    let Some(device) =
+        cuda_device("gpu::cuda::a_resource_in_the_memory_of_a_buffer_is_refused_on_cuda")
+    else {
+        return;
+    };
+    assert_kernels_and_functions_refuse_a_resource_in_memory(&device);
+    assert_links_refuse_a_type_with_a_resource_in_memory(&device);
+}
+
+#[test]
+fn a_kernel_that_cuda_refuses_for_a_stored_resource_needs_no_code() {
+    let Some(device) =
+        cuda_device("gpu::cuda::a_kernel_that_cuda_refuses_for_a_stored_resource_needs_no_code")
+    else {
+        return;
+    };
+    assert_a_refused_kernel_needs_no_code(&device);
+}
+
+#[test]
+fn a_parameter_with_a_hidden_size_is_refused_on_cuda() {
+    let Some(device) = cuda_device("gpu::cuda::a_parameter_with_a_hidden_size_is_refused_on_cuda")
+    else {
+        return;
+    };
+    assert_a_parameter_with_a_hidden_size_is_refused(&device);
+}
+
+#[test]
+fn a_kernel_beside_one_with_deep_types_runs_on_cuda() -> slango::Result<()> {
+    let Some(device) = cuda_device("gpu::cuda::a_kernel_beside_one_with_deep_types_runs_on_cuda")
+    else {
+        return Ok(());
+    };
+    assert_a_kernel_beside_one_with_deep_types_runs(&device)
+}
+
+#[test]
+fn a_computed_length_keeps_a_module_usable_on_cuda() -> slango::Result<()> {
+    let Some(device) = cuda_device("gpu::cuda::a_computed_length_keeps_a_module_usable_on_cuda")
+    else {
+        return Ok(());
+    };
+    assert_a_computed_length_keeps_a_module_usable(&device)
+}
+
+#[test]
+fn an_optional_with_a_flag_too_many_is_refused_on_cuda() -> slango::Result<()> {
+    let Some(device) =
+        cuda_device("gpu::cuda::an_optional_with_a_flag_too_many_is_refused_on_cuda")
+    else {
+        return Ok(());
+    };
+    assert_an_optional_with_a_flag_too_many_is_refused(&device)
+}
+
+#[test]
+fn a_moved_field_behind_a_pointer_is_refused_on_cuda() -> slango::Result<()> {
+    let Some(device) = cuda_device("gpu::cuda::a_moved_field_behind_a_pointer_is_refused_on_cuda")
+    else {
+        return Ok(());
+    };
+    assert_a_moved_field_behind_a_pointer_is_refused(&device)
+}
+
+#[test]
+fn values_with_a_wrong_alignment_are_refused_on_cuda() -> slango::Result<()> {
+    let Some(device) = cuda_device("gpu::cuda::values_with_a_wrong_alignment_are_refused_on_cuda")
+    else {
+        return Ok(());
+    };
+    assert_values_with_a_wrong_alignment_are_refused(&device)
+}
+
+#[test]
+fn an_optional_with_a_wrong_size_is_refused_on_cuda() -> slango::Result<()> {
+    let Some(device) = cuda_device("gpu::cuda::an_optional_with_a_wrong_size_is_refused_on_cuda")
+    else {
+        return Ok(());
+    };
+    assert_an_optional_with_a_wrong_size_is_refused(&device)
+}
+
+#[test]
+fn separate_fields_for_a_value_and_its_differential_make_a_pair_on_cuda() -> slango::Result<()> {
+    let Some(device) = cuda_device(
+        "gpu::cuda::separate_fields_for_a_value_and_its_differential_make_a_pair_on_cuda",
+    ) else {
+        return Ok(());
+    };
+    assert_separate_fields_make_a_pair(&device)
+}
+
+#[test]
+fn resources_in_blocks_still_run_on_cuda() -> slango::Result<()> {
+    let Some(device) = cuda_device("gpu::cuda::resources_in_blocks_still_run_on_cuda") else {
+        return Ok(());
+    };
+    assert_resources_in_blocks_still_run(&device)
 }
 
 #[test]

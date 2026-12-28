@@ -124,6 +124,15 @@ impl Error {
         error
     }
 
+    /// Returns the error of `operation`, the creation of a pipeline, for the
+    /// failure `source` of Slang to generate the code of the program.
+    pub(crate) fn compile(operation: Operation, source: &slang_compiler::Error) -> Self {
+        let mut error = Self::new(ErrorKind::Compile, operation);
+        error.detail = Some("Slang cannot generate the code of the program".to_owned());
+        error.diagnostics = source.diagnostics().clone();
+        error
+    }
+
     /// Returns the kind of the failure, which says what went wrong and how a
     /// caller can recover.
     ///

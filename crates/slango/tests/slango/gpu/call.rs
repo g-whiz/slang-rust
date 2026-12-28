@@ -6,6 +6,8 @@ use crate::common::{device_on, kernel, load, shader};
 
 mod elements;
 mod entry_point;
+#[cfg(test)]
+pub(super) mod inheritance;
 mod matrices;
 mod structures;
 mod validation;
@@ -45,6 +47,20 @@ fn a_call_runs_again_with_the_same_arguments() -> slango::Result<()> {
     call.dispatch([3, 1, 1])?;
     assert_eq!(data.read()?, [20.0, -40.0, 3.0]);
     Ok(())
+}
+
+#[test]
+fn a_parameter_with_a_hidden_size_is_accepted_on_a_device_with_descriptors() {
+    let module = load(
+        &device(),
+        "uniform float before;
+uniform DifferentialPair<float> pair;
+[shader(\"compute\")]
+[numthreads(1, 1, 1)]
+void run() {}
+",
+    );
+    module.kernel("run").expect("the kernel is usable");
 }
 
 #[test]
