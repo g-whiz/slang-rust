@@ -600,7 +600,7 @@ pub struct BuildInfo {
     /// [Platform support](crate#platform-support) describes.
     pub target_support: TargetSupport,
     /// The full version of the build, which names the version of this crate
-    /// and the Slang, such as `1.0.0+slang.2026.23.1.0`.
+    /// and the Slang, such as `1.1.0+slang.2026.23.1.0`.
     ///
     /// It is the version of this crate, a plus sign, and build metadata made
     /// of `slang`, the numbers of the build tag with a missing patch or

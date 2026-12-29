@@ -82,7 +82,7 @@ This section is the one place for status, as of 2026-12-29. The agent updates it
 
 The published version is `1.0.0`, which crates.io holds for all eleven crates, with `slang-src` at `1.0.0-slang.2026.23.1.0.g2cce5d213`. Its tag `v1.0.0` is on the commit `d3b07a2`. The earlier releases are `0.1.0-alpha.1`, of eight crates, and `0.2.0-alpha.1`, of all eleven.
 
-`main` carries the provisional version `1.1.0-dev`, with `slang-src` at `1.1.0-dev.slang.2026.23.1.0.g2cce5d213`. A provisional version is never published, and a change that needs a minor or a major release raises it in the same change (TOOL-37 of `docs/design/tooling.md`).
+The next release is `1.1.0` (Section 9.12 of `docs/design/tooling.md`). The manifests carry its versions, but the owner has not published it. TOOL-37 of that design gives the version that `main` carries between releases.
 
 The crates follow Semantic Versioning within the limits of ARCH-41 of `docs/design/architecture.md`, which each crate states in the section `# Stability` of its documentation.
 

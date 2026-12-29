@@ -2130,6 +2130,12 @@ The review of TOOL-43 covers the whole public API of all eleven crates for this 
 
 The release leaves open no finding of this review and no question that an earlier review deferred. The design document of each crate states each result where it describes the item.
 
+### 9.12. The Release 1.1.0
+
+The fourth release is `1.1.0`. It publishes the same eleven crates as the third, in the order of Section 9.10.2 and by the procedure of Sections 9.2 to 9.9. `slang-src` has the version `1.1.0-slang.2026.23.1.0.g2cce5d213`, because the recorded Slang has not changed since `1.0.0`.
+
+The release adds to the public API, so TOOL-37 gives it a minor step. Its changes to descriptor handles fall under the exception to ARCH-41 of the architecture design. The section "Changes from 1.0.0" in the crate documentation of `slang-rhi`, `slango`, `slango-codegen`, and `slango-macros` tells a user what to change.
+
 ## 10. Container Image Requirements
 
 The repository slang-rs-env defines the container image, so the changes of this section are made there and not in this repository.

@@ -559,6 +559,7 @@ The workspace is published on crates.io in the releases of this table. The examp
 | First | M8 | `slang-bindgen`, `slang-src`, `slang-glslang-sys`, `slang-compiler-sys`, `slang-compiler`, `slango`, `slango-codegen`, and `slango-macros` | The rework of M7, the forward-compatibility pass of `slango`, and the publishing prerequisites of M8 are done |
 | Second | M11 | The eight crates of the first release, with the versions of `slango`, `slango-codegen`, and `slango-macros` that carry the feature `rhi`, and the new `slang-rhi-sys`, `slang-rhi`, and `slang-slint`, all at `0.2.0-alpha.1` (Section 9.10 of `docs/design/tooling.md`) | M10 has added the opt-in `rhi` backend to `slango` |
 | Third | None, after M18 | The eleven crates of the second release, at `1.0.0` (Section 9.11 of `docs/design/tooling.md`) | M14 to M18 are done, and no question of a review of the public API is open |
+| Fourth | None, with the implemented parts of M19 to M23 | The eleven crates of the third release, at `1.1.0` (Section 9.12 of `docs/design/tooling.md`) | The owner has accepted the exception to ARCH-41 for descriptor handles |
 
 The first release holds the crates whose shape the rework of M7 settles, together with `slango` and its two macro crates, whose default backend stays wgpu. `slang-slint` is not in it. A published version locks in its public API and its build behaviour, so every change that would break them comes before the release that publishes them (Section 15.23).
 

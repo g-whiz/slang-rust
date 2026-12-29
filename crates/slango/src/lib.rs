@@ -1469,6 +1469,11 @@ wgpu. The example `windowed-renderer` does this with winit.
 //!   `SamplerComparisonState` takes one.
 //! - With the feature `wgpu`, [`Device::new`] requests three more optional
 //!   features, which offer more formats, when the adapter has them.
+//! - [`Tlas::new`] and [`Tlas::update`] fail with [`ErrorKind::Unsupported`] on a
+//!   device without opacity micromaps when an instance takes its flags from
+//!   [`InstanceFlags::all`], even without one of the two flags that exclude each
+//!   other, because `all` now holds
+//!   [`InstanceFlags::FORCE_OPACITY_MICROMAP_2_STATE`], so name each flag instead.
 //!
 //! The crate gained bindless resources, with the feature `rhi` only, through
 //! [`ResourceTable`], [`Call::resources`], and [`Call::handle`], as

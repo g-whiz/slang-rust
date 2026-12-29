@@ -38,10 +38,10 @@
 //! that it clones. It is the release, a hyphen, and `slang` with the numbers
 //! of the build tag, with a missing patch number or commit count written as
 //! `0`, followed by `g` and the first nine digits of the commit hash. The
-//! version `1.0.0-slang.2026.23.1.0.g2cce5d213` therefore belongs to the
-//! release `1.0.0` and names the build tag `2026.23.1`. Cargo treats that
-//! version as a pre-release that sorts below `1.0.0`, so the requirement
-//! `1.0.0` does not match it. The identifiers from `slang` on name the Slang
+//! version `1.1.0-slang.2026.23.1.0.g2cce5d213` therefore belongs to the
+//! release `1.1.0` and names the build tag `2026.23.1`. Cargo treats that
+//! version as a pre-release that sorts below `1.1.0`, so the requirement
+//! `1.1.0` does not match it. The identifiers from `slang` on name the Slang
 //! and do not change the release, and their numbers are numeric identifiers
 //! so that versions order by the numbers of the build tag.
 //!
@@ -262,8 +262,8 @@
 //! the minimum supported Rust version, and a patch release does not.
 //!
 //! The version of this crate ends with the version of the Slang that it
-//! clones, as in `1.0.0-slang.2026.23.1.0.g2cce5d213`. Cargo reads that ending
-//! as a pre-release, so a requirement such as `"1.0"` does not match it. The
+//! clones, as in `1.1.0-slang.2026.23.1.0.g2cce5d213`. Cargo reads that ending
+//! as a pre-release, so a requirement such as `"1.1"` does not match it. The
 //! crates that use this one require its exact version, so a program needs no
 //! requirement of its own.
 //!
