@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Draft |
-| Date | 2026-12-28 |
+| Date | 2026-12-29 |
 | Applies to | `crates/slango`, the compute kernel example, the windowed renderer example, the path tracer example, and the function fitting example |
 
 ## Abstract
@@ -1848,7 +1848,7 @@ The layout snapshot is the boundary inside the crate. The reflection walk above 
 
 No public backend trait exists. The two backends share the code above the boundary, and each build compiles the private module of its one backend below it (SLO-34). This answers Q-17 of the architecture design.
 
-SLO-31. `slango` MUST offer every item that names a type of wgpu in the one public module `slango::wgpu_30`, behind the feature `unstable-wgpu-30`, which is off by default and implies `wgpu`. The module MUST be exempt from semantic versioning, and its documentation and the `# Features` section MUST say so and tell a program that uses it to pin the minor version of `slango`, such as with `~2.0`. No other public item of `slango` may name a type of wgpu.
+SLO-31. `slango` MUST offer every item that names a type of wgpu in the one public module `slango::wgpu_30`, behind the feature `unstable-wgpu-30`, which is off by default and implies `wgpu`. The module MUST be exempt from semantic versioning, and its documentation and the `# Features` section MUST say so and tell a program that uses it to pin the minor version of `slango`, such as with `~1.1`. No other public item of `slango` may name a type of wgpu.
 
 wgpu publishes major versions faster than `slango` does, so a wgpu type in the stable API would force a major version of `slango` with each of them. With the module apart, a move to a later wgpu is a minor release that replaces the module with one that has the number of that wgpu in its name.
 

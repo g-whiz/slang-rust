@@ -219,7 +219,12 @@
 //!
 //! The generated code is part of what this crate promises: a later minor
 //! version keeps the names, the signatures, and the fields that the macro
-//! generates for a Slang file. It can add these:
+//! generates for a Slang file. The release `1.1.0` makes an exception to the
+//! promise for a file with descriptor handles.
+//! [Changes from 1.0.0](#changes-from-100) says what to change in a program that
+//! was written for `1.0.0`.
+//!
+//! A later minor version can add these:
 //!
 //! - Methods and trait implementations of the generated types, and new items.
 //!   Reach the items through the module that holds them or import them by
@@ -422,8 +427,8 @@
 //!
 //! ```toml
 //! [dependencies]
-//! slango = { version = "2.0", features = ["vendored"] }
-//! slango-macros = { version = "2.0", features = ["vendored"] }
+//! slango = { version = "1.1", features = ["vendored"] }
+//! slango-macros = { version = "1.1", features = ["vendored"] }
 //! ```
 //!
 //! Both copies of Slang are built once from one source tree, because the
@@ -461,8 +466,8 @@
 //!
 //! ```toml
 //! [dependencies]
-//! slango = { version = "2.0", default-features = false, features = ["rhi"] }
-//! slango-macros = { version = "2.0", features = ["vendored"] }
+//! slango = { version = "1.1", default-features = false, features = ["rhi"] }
+//! slango-macros = { version = "1.1", features = ["vendored"] }
 //! ```
 //!
 //! The macro's copy of `slango` keeps the backend `wgpu`, because it only
@@ -503,7 +508,8 @@
 //! The promise of Semantic Versioning covers the input that [`shader!`]
 //! accepts and the generated items that its documentation describes, with
 //! their names, fields, and signatures. The rest of the generated code can
-//! change in a minor release.
+//! change in a minor release. [Versions](#versions) states the exception of the
+//! release `1.1.0` for descriptor handles.
 //!
 //! The generated items follow the Slang file. A change of the file can change
 //! them, whatever the version of this crate.

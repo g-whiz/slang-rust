@@ -9,7 +9,7 @@ slang-bindgen generates the raw Rust bindings of slang-compiler-sys from the hea
 
 ```toml
 [build-dependencies]
-slang-bindgen = "2.0"
+slang-bindgen = "1.1"
 ```
 
 ## Example

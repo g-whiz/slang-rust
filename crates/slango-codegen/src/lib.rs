@@ -123,6 +123,9 @@
 //! change in a minor release, so generate it again after every update instead
 //! of keeping a copy.
 //!
+//! The release `1.1.0` makes an exception to the promise for a Slang file with
+//! descriptor handles, as [Changes from 1.0.0](#changes-from-100) describes.
+//!
 //! The promise does not cover items that the documentation hides.
 //!
 //! # Changes from 0.2.0-alpha.1

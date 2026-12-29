@@ -76,13 +76,13 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 
 ## Project Status
 
-This section is the one place for status, as of 2026-12-27. The agent updates it, and its date, in the same change that alters what exists, and it replaces what is no longer current instead of adding an account of the change. The git history holds that account.
+This section is the one place for status, as of 2026-12-29. The agent updates it, and its date, in the same change that alters what exists, and it replaces what is no longer current instead of adding an account of the change. The git history holds that account.
 
 ### Releases
 
 The published version is `1.0.0`, which crates.io holds for all eleven crates, with `slang-src` at `1.0.0-slang.2026.23.1.0.g2cce5d213`. Its tag `v1.0.0` is on the commit `d3b07a2`. The earlier releases are `0.1.0-alpha.1`, of eight crates, and `0.2.0-alpha.1`, of all eleven.
 
-`main` carries the provisional version `2.0.0-dev`, with `slang-src` at `2.0.0-dev.slang.2026.23.1.0.g2cce5d213`. A provisional version is never published, and a change that needs a minor or a major release raises it in the same change (TOOL-37 of `docs/design/tooling.md`).
+`main` carries the provisional version `1.1.0-dev`, with `slang-src` at `1.1.0-dev.slang.2026.23.1.0.g2cce5d213`. A provisional version is never published, and a change that needs a minor or a major release raises it in the same change (TOOL-37 of `docs/design/tooling.md`).
 
 The crates follow Semantic Versioning within the limits of ARCH-41 of `docs/design/architecture.md`, which each crate states in the section `# Stability` of its documentation.
 

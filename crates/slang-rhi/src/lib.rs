@@ -862,6 +862,11 @@
 //! `slang_compiler` does not cover, such as its raw-pointer methods, are not
 //! covered here either and can change in a minor release.
 //!
+//! The release `1.1.0` makes an exception to the promise for a program whose
+//! shader reaches a resource through a `DescriptorHandle`.
+//! [Changes from 1.0.0](#changes-from-100) says what to change in a program that
+//! was written for `1.0.0`.
+//!
 //! # Changes from 0.2.0-alpha.1
 //!
 //! This section describes the release `1.0.0`. The section

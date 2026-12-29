@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Draft |
-| Date | 2026-12-27 |
+| Date | 2026-12-29 |
 | Applies to | The whole workspace |
 
 ## Abstract
@@ -577,6 +577,13 @@ ARCH-41. From `1.0.0` on, every release MUST keep the promise of Semantic Versio
 
 The promise covers every other hand-written item of a `-sys` crate, such as `BUILD_INFO`, and the functions and types through which a program calls the two generators. TOOL-37 of `docs/design/tooling.md` derives the version of a release from the promise.
 
+ARCH-41 has one exception, for descriptor handles in the release `1.1.0`. That release can stop a program written for `1.0.0` from compiling, or make its calls fail, when its Slang code has a `DescriptorHandle`. `1.0.0` took such a handle for a `uint2`, and `1.1.0` treats it as a handle:
+
+- `shader!` generates a field of a handle type of `slango` where it generated a `[u32; 2]`. With the feature `wgpu`, it generates no struct that holds a handle, and no kernel that reads a resource through one or uses a buffer of such a struct (SLM-50 to SLM-54 of `docs/design/slango-macros.md`).
+- `slang-rhi` and `slango` refuse a handle given as plain numbers when the shader reads a resource through a handle, and refuse such a shader on a device without bindless resources (RHI-87 and RHI-88 of `docs/design/slang-rhi.md`, SLO-117 of `docs/design/slango.md`).
+
+The owner accepted this exception on 2026-12-29, because `slang-rhi` and `slango` had no call in `1.0.0` that creates a descriptor handle, so a program could not get one from them. The exception covers only descriptor handles, and no later release.
+
 On 2026-11-15, every planned crate name above was free on crates.io in both its hyphen and its underscore form.
 
 Each crate of the workspace has the licence of its kind, as this table shows. The licences are SPDX licence expressions.
@@ -1124,7 +1131,7 @@ M12 to M18 add pipeline kinds, backends, and features without breaking the relea
 
 On 2026-11-22, the owner deferred M12 until slang-rhi supports tessellation (Section 15.15). On 2026-11-28, the owner deferred M13 for its lower priority, so M14 follows M11 (Section 15.16).
 
-M19, M20, M22, and M23 are additive to the released API, so they need no place before a release. M21 changes the API for programs whose shaders use a `DescriptorHandle`, so the release that carries it raises the major number (TOOL-37 of `docs/design/tooling.md`).
+M19, M20, M22, and M23 are additive to the released API, so they need no place before a release. M21 changes the API for programs whose shaders use a `DescriptorHandle`, which the exception to ARCH-41 allows in a minor release (Section 13).
 
 ### 15.24. M20: Textures
 
@@ -1370,7 +1377,7 @@ This table lists every labelled requirement of this document with a one-line sum
 | ARCH-38 | 11 | A skipped test of ray tracing prints what it lacks and on which adapter, fails when `SLANG_RUST_REQUIRE_RAY_TRACING` holds `1`, and every CI job that runs such tests sets it. |
 | ARCH-39 | 11 | A test of the CUDA device skips with one line when slang-rhi lists no CUDA adapter, and fails instead when `SLANG_RUST_REQUIRE_CUDA` is `1`, which no CI job sets. |
 | ARCH-40 | 11 | A test of cooperative vectors may skip with one line on a device without them, or without their training where the test needs it, and fails instead when `SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS` is `1`, which no CI job sets. |
-| ARCH-41 | 13 | From `1.0.0` on, Semantic Versioning covers the documented public API and the Cargo features, without the generated bindings, raw items, generated text, hidden items, `unstable-` features, and the wgpu items of `slango` and `slang-slint`, and each crate states this in its documentation. |
+| ARCH-41 | 13 | From `1.0.0` on, Semantic Versioning covers the documented public API and the Cargo features, without the generated bindings, raw items, generated text, hidden items, `unstable-` features, and the wgpu items of `slango` and `slang-slint`, and each crate states this in its documentation. The release `1.1.0` has an exception for descriptor handles. |
 | ARCH-62 | 11 | A test of bindless resources may skip with one line on a device without them, and fails instead when `SLANG_RUST_REQUIRE_BINDLESS` is `1`, which a CI job sets only where its adapter is known to offer the feature. |
 | ARCH-82 | 11 | A test of spheres, linear swept spheres, or opacity micromaps may skip with one line on a Vulkan or D3D12 device without the feature, whatever `SLANG_RUST_REQUIRE_RAY_TRACING` holds, unless it tests the refusal for the missing feature. The owner has yet to confirm it. |
 | ARCH-83 | 11 | The three tests that WKB-4 of `docs/design/slang-rhi.md` names may skip with one line on a WARP package below 1.0.14 and on a WARP of Windows up to the build 26100, whatever the variables of ARCH-38 and ARCH-62 hold. |

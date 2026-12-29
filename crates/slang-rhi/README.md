@@ -11,7 +11,7 @@ It builds on the raw bindings of [slang-rhi-sys](https://github.com/g-whiz/slang
 
 ```toml
 [dependencies]
-slang-rhi = "2.0"
+slang-rhi = "1.1"
 ```
 
 A device takes a global session of slang-compiler, which this crate re-exports as `slang_rhi::slang_compiler`, so a program needs no dependency of its own on it.

@@ -303,8 +303,8 @@ This illustration shows the dependencies of such a program:
 
 ```toml
 [dependencies]
-slango = { version = "2.0", features = ["vendored"] }
-slango-macros = { version = "2.0", features = ["vendored"] }
+slango = { version = "1.1", features = ["vendored"] }
+slango-macros = { version = "1.1", features = ["vendored"] }
 ```
 
 The vendored recipes check part of this. `test-vendored` runs the tests of the modules `bindings` and `structs` of `slango-macros` with only the feature `vendored` of `slango-macros` and without a Vulkan SDK (TOOL-7 of `docs/design/tooling.md`). They pass only when the feature reaches `slang-compiler` through `slango-codegen` and `slango`, and they show that the macro expands with a statically linked Slang.
@@ -1577,7 +1577,7 @@ The last limit concerns every program that binds a buffer of a generated struct 
 
 These are not determined: the macro in rust-analyzer and in a cross build that links, and the rpath alone on macOS without `DYLD_LIBRARY_PATH` (SLMA-5).
 
-cargo-semver-checks treats the hidden module `__private` of `slango` as outside the public API. It checks `slango-macros`, but not the grammar of the input of `shader!` or the shape of the generated code (Section 9.3 of `docs/design/tooling.md`). The section "Versions" of the crate documentation of `slango-macros` MUST therefore state what a user can rely on: a later minor version keeps the names, signatures, and fields of the generated items for the same shader. It may add methods, trait implementations, items, and fields of `ShaderHitGroup` and `RayTracingPipelineOptions`. The section also lists the reserved names of SLM-19.
+cargo-semver-checks treats the hidden module `__private` of `slango` as outside the public API. It checks `slango-macros`, but not the grammar of the input of `shader!` or the shape of the generated code (Section 9.3 of `docs/design/tooling.md`). The section "Versions" of the crate documentation of `slango-macros` MUST therefore state what a user can rely on: a later minor version keeps the names, signatures, and fields of the generated items for the same shader, except under the exception to ARCH-41 of `docs/design/architecture.md`. It may add methods, trait implementations, items, and fields of `ShaderHitGroup` and `RayTracingPipelineOptions`. The section also lists the reserved names of SLM-19.
 
 ### 14.7. Migration
 

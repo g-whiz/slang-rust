@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Living document |
-| Date | 2026-12-27 |
+| Date | 2026-12-29 |
 | Applies to | The repository's configuration, recipes, hooks, and continuous integration |
 
 ## Abstract
@@ -1525,7 +1525,7 @@ TOOL-37. Every release MUST have a shared version `<major>.<minor>.<patch>` with
 | Minor | It adds to the public API, raises the minimum supported Rust version, moves the recorded Slang, or makes an incompatible change only to what the promise excludes, such as a move of wgpu to an incompatible version |
 | Patch | It does none of these |
 
-A break in one crate therefore raises the major number of all eleven, a cost that the design accepts for the reason that TOOL-36 gives.
+A break in one crate therefore raises the major number of all eleven, a cost that the design accepts for the reason that TOOL-36 gives. The exception to ARCH-41 for descriptor handles needs no major step (Section 13 of the architecture design).
 
 Between two releases, `main` carries a provisional version, which is never published and which `publish` and `tag-release` refuse (Section 9.6):
 

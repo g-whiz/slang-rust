@@ -9,7 +9,7 @@ slang-rhi-sys provides the raw, unsafe Rust bindings to [slang-rhi](https://gith
 
 ```toml
 [dependencies]
-slang-rhi-sys = "2.0"
+slang-rhi-sys = "1.1"
 ```
 
 A program names an item of the Slang headers in the bindings, such as `ISlangUnknown` or a global session, through `slang_rhi_sys::slang_compiler_sys`, which this crate re-exports, so it needs no dependency of its own on slang-compiler-sys.

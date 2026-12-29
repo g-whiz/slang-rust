@@ -9,7 +9,7 @@ slang-compiler provides safe Rust wrappers over the [Slang](https://shader-slang
 
 ```toml
 [dependencies]
-slang-compiler = "2.0"
+slang-compiler = "1.1"
 ```
 
 ## Example

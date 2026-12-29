@@ -711,7 +711,7 @@ wgpu. The example `windowed-renderer` does this with winit.
 //!   versioning.** wgpu publishes a new major version every few months, and a
 //!   minor release of this crate that moves to one removes both. A program
 //!   that enables the feature therefore requires this crate with `~`, such as
-//!   `~2.0`, and no other item of the crate names a type of wgpu.
+//!   `~1.1`, and no other item of the crate names a type of wgpu.
 //! - `rhi`, off by default: runs every kernel and every draw on slang-rhi,
 //!   the render hardware interface of Slang, with Vulkan on Linux and
 //!   Direct3D 12 on Windows on x86-64. It excludes `wgpu`, so a program
@@ -937,7 +937,7 @@ wgpu. The example `windowed-renderer` does this with winit.
 //!
 //! ```toml
 //! [dependencies]
-//! slango = { version = "2.0", default-features = false, features = ["rhi"] }
+//! slango = { version = "1.1", default-features = false, features = ["rhi"] }
 //! ```
 //!
 //! **With the default feature `wgpu`, a loop in a shader can compute a wrong
@@ -1007,7 +1007,7 @@ wgpu. The example `windowed-renderer` does this with winit.
 //! wgpu = ["slango/wgpu"]
 //!
 //! [dependencies]
-//! slango = { version = "2.0", default-features = false }
+//! slango = { version = "1.1", default-features = false }
 //! ```
 //!
 //! A program on `rhi` then turns off the default features of that library
@@ -1197,6 +1197,10 @@ wgpu. The example `windowed-renderer` does this with winit.
 //!   `slango-macros` and `slango-codegen` generate uses them.
 //! - The parts of the re-exported crate [`slang_compiler`] that its own
 //!   promise does not cover, such as its raw-pointer methods.
+//!
+//! The release `1.1.0` makes an exception to the promise for a program whose
+//! shader has a `DescriptorHandle`. [Changes from 1.0.0](#changes-from-100) says
+//! what to change in a program that was written for `1.0.0`.
 //!
 //! # Changes from 0.1.0-alpha.1
 //!
