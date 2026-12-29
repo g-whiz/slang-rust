@@ -74,6 +74,19 @@ pub(super) struct Inputs<'a> {
 
 impl<'a> Inputs<'a> {
     pub(super) fn of_kernel(kernel: &'a KernelInterface, pointees: &'a [Pointee]) -> Self {
+        Self::declared_by_kernel(kernel, pointees).without_unneeded()
+    }
+
+    pub(super) fn of_ray_tracing(
+        ray_tracing: &'a RayTracingInterface,
+        pointees: &'a [Pointee],
+    ) -> Self {
+        Self::declared_by_ray_tracing(ray_tracing, pointees).without_unneeded()
+    }
+
+    /// Returns the inputs of a kernel with every parameter and structure that
+    /// it declares, also those that take no argument.
+    pub(super) fn declared_by_kernel(kernel: &'a KernelInterface, pointees: &'a [Pointee]) -> Self {
         Self::new(
             Owner::Kernel(&kernel.name),
             &kernel.parameters,
@@ -83,7 +96,9 @@ impl<'a> Inputs<'a> {
         )
     }
 
-    pub(super) fn of_ray_tracing(
+    /// Returns the inputs of the ray tracing entry points with every parameter
+    /// and structure that they declare, also those that take no argument.
+    pub(super) fn declared_by_ray_tracing(
         ray_tracing: &'a RayTracingInterface,
         pointees: &'a [Pointee],
     ) -> Self {
@@ -106,25 +121,34 @@ impl<'a> Inputs<'a> {
         uses_bindless: bool,
         pointees: &'a [Pointee],
     ) -> Self {
-        let (omitted, parameters): (Vec<_>, Vec<_>) = parameters
-            .iter()
-            .partition(|parameter| !uses_bindless && unneeded_without_heap(parameter));
-        let structures = structures
-            .iter()
-            .filter(|structure| {
-                !omitted
-                    .iter()
-                    .any(|parameter| inside(&parameter.path, &structure.path).is_some())
-            })
-            .collect();
         Self {
             owner,
-            parameters,
-            structures,
+            parameters: parameters.iter().collect(),
+            structures: structures.iter().collect(),
             uses_bindless,
             pointees,
-            omits_handles: !omitted.is_empty(),
+            omits_handles: false,
         }
+    }
+
+    /// Returns the inputs without what takes no argument, because the code does
+    /// not use the bindless heap.
+    fn without_unneeded(mut self) -> Self {
+        if self.uses_bindless {
+            return self;
+        }
+        let (omitted, parameters): (Vec<_>, Vec<_>) = self
+            .parameters
+            .into_iter()
+            .partition(|parameter| unneeded_without_heap(parameter));
+        self.structures.retain(|structure| {
+            !omitted
+                .iter()
+                .any(|parameter| inside(&parameter.path, &structure.path).is_some())
+        });
+        self.omits_handles = !omitted.is_empty();
+        self.parameters = parameters;
+        self
     }
 
     /// Returns whether an argument is a resource table or names a handle type

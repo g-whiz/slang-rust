@@ -63,12 +63,13 @@
 //! The same holds for a parameter or a field without a Rust type that belongs
 //! to a kernel that uses an acceleration structure or takes a descriptor
 //! handle, or to the items for ray tracing pipelines, because these exist only
-//! with the feature `rhi`. The generator leaves that kernel or those items out,
-//! with every struct that only they use, and the `compile_error!` holds the
-//! text of the error. Every kernel takes each global parameter, so such a
-//! global parameter is still an [`Error`] when the file also has a kernel that
-//! does neither. What `slango` itself refuses, such as a 64-bit scalar or a
-//! pointer, is always an [`Error`].
+//! with the feature `rhi`. The generator leaves out only that kernel or those
+//! items, and the `compile_error!` holds the text of the error. The
+//! documentation of `shader!` says which structures still get a struct. Every
+//! kernel takes each global parameter, so such a global parameter is still an
+//! [`Error`] when the file also has a kernel that does neither. What `slango`
+//! itself refuses, such as a 64-bit scalar or a pointer, is always an
+//! [`Error`].
 //!
 //! # Examples
 //!

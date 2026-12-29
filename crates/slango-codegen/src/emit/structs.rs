@@ -8,10 +8,13 @@ use slango::__private::{
 };
 
 use super::handles::handle_type;
-use super::has_no_argument;
 use super::types::{GENERATE, Inputs, Owner, scalar_type, struct_type, unsupported, value_type};
+use super::{has_no_argument, inside};
 use crate::error::{Error, ErrorKind, Result};
 use crate::names::{NAME, Scope, snake_case, upper_camel_case};
+pub(super) use declared::Declared;
+
+mod declared;
 
 /// The parameter through which the generator reaches a structure, which an
 /// error names.
@@ -202,16 +205,30 @@ pub(super) struct Structures<'a> {
     definitions: Vec<Definition<'a>>,
 }
 
+/// What becomes of a buffer inside a structure among the plain values that
+/// holds more than plain values and descriptor handles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MixedBuffer {
+    /// The structure is unsupported.
+    Refused,
+    /// The struct of the structure has no field for the buffer.
+    LeftOut,
+}
+
 impl<'a> Structures<'a> {
+    fn new(pointees: &'a [Pointee]) -> Self {
+        Self {
+            pointees,
+            recorded: HashSet::new(),
+            definitions: Vec::new(),
+        }
+    }
+
     /// Collects every structure that a buffer element or a plain value
     /// holds, and reports the first one that the generator does not
     /// support or that differs from another structure of the same name.
     pub(super) fn collect(all: &[Inputs<'a>], pointees: &'a [Pointee]) -> Result<Self> {
-        let mut structures = Self {
-            pointees,
-            recorded: HashSet::new(),
-            definitions: Vec::new(),
-        };
+        let mut structures = Self::new(pointees);
         for inputs in all {
             for parameter in &inputs.parameters {
                 let at = Use {
@@ -231,7 +248,7 @@ impl<'a> Structures<'a> {
                 }
             }
             for structure in &inputs.structures {
-                structures.uniform(inputs, structure)?;
+                structures.uniform(inputs, structure, MixedBuffer::Refused)?;
             }
         }
         Ok(structures)
@@ -480,22 +497,26 @@ impl<'a> Structures<'a> {
     /// A buffer inside it that holds only plain values and descriptor handles
     /// is a structure of `inputs` too. Any other buffer inside it gives no
     /// member through which the arguments could reach what the buffer holds, so
-    /// a parameter in one is not supported, unless it needs no argument.
-    fn uniform(&mut self, inputs: &Inputs<'a>, structure: &'a UniformStructure) -> Result<()> {
+    /// a parameter in one that needs an argument is unsupported, unless `mixed`
+    /// leaves the buffer out.
+    fn uniform(
+        &mut self,
+        inputs: &Inputs<'a>,
+        structure: &'a UniformStructure,
+        mixed: MixedBuffer,
+    ) -> Result<()> {
         let prefix = format!("{}.", structure.path);
-        let child = |path: &'a str| {
-            path.strip_prefix(prefix.as_str())
-                .filter(|rest| !rest.contains('.'))
-        };
         let is_unreachable = |path: &str| {
-            path.strip_prefix(prefix.as_str())
-                .and_then(|rest| rest.split_once('.'))
-                .is_some_and(|(name, _)| {
-                    !inputs
-                        .structures
-                        .iter()
-                        .any(|inner| inner.path.strip_prefix(prefix.as_str()) == Some(name))
-                })
+            mixed == MixedBuffer::Refused
+                && path
+                    .strip_prefix(prefix.as_str())
+                    .and_then(|rest| rest.split_once('.'))
+                    .is_some_and(|(name, _)| {
+                        !inputs
+                            .structures
+                            .iter()
+                            .any(|inner| inner.path.strip_prefix(prefix.as_str()) == Some(name))
+                    })
         };
         let refuse = |path: &str, what: &str, moved: &str| {
             unsupported(
@@ -511,7 +532,7 @@ impl<'a> Structures<'a> {
         let mut unreachable = None;
         for (position, parameter) in inputs.parameters.iter().enumerate() {
             let path = &parameter.path;
-            let member = child(path);
+            let member = child(path, &structure.path);
             if has_no_argument(parameter) || (member.is_none() && !is_unreachable(path)) {
                 continue;
             }
@@ -546,7 +567,7 @@ impl<'a> Structures<'a> {
             ));
         }
         for inner in &inputs.structures {
-            let Some(name) = child(&inner.path) else {
+            let Some(name) = child(&inner.path, &structure.path) else {
                 continue;
             };
             let inner_prefix = format!("{}.", inner.path);
@@ -597,22 +618,7 @@ impl<'a> Structures<'a> {
             self.definitions.push(definition);
             return Ok(());
         };
-        let same_members = existing.members.len() == definition.members.len()
-            && existing
-                .members
-                .iter()
-                .zip(&definition.members)
-                .all(|(left, right)| {
-                    left.name == right.name && left.ty.to_string() == right.ty.to_string()
-                });
-        let same_layout = match (&existing.layouts, &definition.layouts) {
-            (Some(left), Some(right)) => {
-                left.wgpu.structure == right.wgpu.structure
-                    && left.rhi.structure == right.rhi.structure
-            }
-            _ => true,
-        };
-        if !(same_members && same_layout) {
+        if !existing.agrees_with(&definition) {
             let name = definition.name;
             let rust_name = upper_camel_case(name);
             let Use { owner, parameter } = existing.first;
@@ -630,27 +636,52 @@ impl<'a> Structures<'a> {
         Ok(())
     }
 
-    /// Returns the items of every structure, each under the Rust name of its
-    /// Slang name, which it takes in `types`.
-    pub(super) fn items(&self, types: &mut Scope) -> Result<TokenStream> {
-        let items = self
+    /// Returns the items of every structure, and of each structure of
+    /// `declared` that gets a struct, each under the Rust name of its Slang
+    /// name, which it takes in `types`.
+    ///
+    /// No error comes from a structure of `declared`, because no generated item
+    /// needs its struct and the shader must still compile. A structure that is
+    /// an element only there therefore keeps the form of a plain value when the
+    /// form of an element fails, such as when one of its fields has the name of
+    /// a padding field.
+    pub(super) fn items(&self, declared: &Declared<'a>, types: &mut Scope) -> Result<TokenStream> {
+        let named = self
             .definitions
             .iter()
-            .map(|definition| {
-                let name = types.take(
-                    upper_camel_case(definition.name),
-                    format!("the structure `{}`", definition.name),
-                )?;
-                let contents = Contents {
-                    float: self.holds(definition, &|kind| {
-                        matches!(kind, MemberKind::Value(value) if value.scalar == Scalar::Float32)
-                    }),
-                    handle: self.holds(definition, &|kind| matches!(kind, MemberKind::Handle)),
-                };
-                definition.items(&name, contents)
-            })
+            .map(|definition| Ok((definition, definition.take_name(types)?)))
             .collect::<Result<Vec<_>>>()?;
+        let optional = declared.structs(&named, types);
+        let mut items = Vec::with_capacity(named.len() + optional.len());
+        for (definition, name) in &named {
+            let element = optional
+                .iter()
+                .find(|(other, _)| other.name == definition.name)
+                .filter(|(other, _)| definition.layouts.is_none() && other.layouts.is_some());
+            items.push(match element {
+                Some((_, element)) => element.clone(),
+                None => definition.items(name, self.contents(definition))?,
+            });
+        }
+        items.extend(
+            optional
+                .into_iter()
+                .filter(|(definition, _)| {
+                    named.iter().all(|(other, _)| other.name != definition.name)
+                })
+                .map(|(_, items)| items),
+        );
         Ok(quote!(#(#items)*))
+    }
+
+    fn contents(&self, definition: &Definition<'_>) -> Contents {
+        Contents {
+            float: self.holds(
+                definition,
+                &|kind| matches!(kind, MemberKind::Value(value) if value.scalar == Scalar::Float32),
+            ),
+            handle: self.holds(definition, &|kind| matches!(kind, MemberKind::Handle)),
+        }
     }
 
     /// Returns whether a structure holds a scalar or a handle for which
@@ -684,6 +715,35 @@ struct Contents {
 }
 
 impl Definition<'_> {
+    /// Takes the Rust name of the Slang name in `types`.
+    fn take_name(&self, types: &mut Scope) -> Result<Ident> {
+        types.take(
+            upper_camel_case(self.name),
+            format!("the structure `{}`", self.name),
+        )
+    }
+
+    /// Returns whether `other`, a structure of the same name, has the same
+    /// members and, where both have layouts, the same layouts.
+    fn agrees_with(&self, other: &Definition<'_>) -> bool {
+        let same_members = self.members.len() == other.members.len()
+            && self
+                .members
+                .iter()
+                .zip(&other.members)
+                .all(|(left, right)| {
+                    left.name == right.name && left.ty.to_string() == right.ty.to_string()
+                });
+        let same_layout = match (&self.layouts, &other.layouts) {
+            (Some(left), Some(right)) => {
+                left.wgpu.structure == right.wgpu.structure
+                    && left.rhi.structure == right.rhi.structure
+            }
+            _ => true,
+        };
+        same_members && same_layout
+    }
+
     fn items(&self, name: &Ident, contents: Contents) -> Result<TokenStream> {
         let total = (!contents.float).then(|| quote!(, Eq, Hash));
         let default = (!contents.handle).then(|| self.default_impl(name));
@@ -1291,6 +1351,12 @@ fn offsets(
         }
     }
     Ok(())
+}
+
+/// Returns the name of the member at `path` of the structure at `structure`,
+/// or [`None`] when `path` is not directly inside it.
+fn child<'a>(path: &'a str, structure: &str) -> Option<&'a str> {
+    inside(path, structure).filter(|rest| !rest.contains('.'))
 }
 
 /// Returns the error for a field of `structure` that a generated struct does

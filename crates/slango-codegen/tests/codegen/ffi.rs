@@ -220,6 +220,22 @@ fn a_texture_in_a_constant_buffer_beside_a_value_of_its_structure_or_a_global_on
 }
 
 #[test]
+fn a_kernel_that_is_left_out_leaves_the_structs_of_its_structures() {
+    let text = bindings("../../../../slango-macros/tests/macros/shaders/refused-kernel.slang");
+    for line in [
+        "the parameter `scene.material.image` of the kernel `shade` is not supported",
+        "pub const fn new(position: [f32; 3], power: f32) -> Self {",
+        "impl ::slango::__private::StructElement for Light {",
+        "pub const fn new(bias: f32, sun: Light) -> Self {",
+    ] {
+        assert!(text.contains(line), "{line}\n{text}");
+    }
+    for name in ["ShadeArgs", "Material", "Unnamed"] {
+        assert!(!text.contains(name), "{name}\n{text}");
+    }
+}
+
+#[test]
 fn a_file_with_only_ray_tracing_entry_points_gives_the_items_of_its_pipelines() {
     insta::assert_snapshot!(bindings("ray_tracing.slang"));
 }

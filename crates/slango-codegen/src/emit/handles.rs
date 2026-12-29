@@ -142,7 +142,8 @@ pub(super) fn unneeded_without_heap(parameter: &Parameter) -> bool {
     }
 }
 
-fn structure_holds_handle(structure: &Structure) -> bool {
+/// Returns whether a descriptor handle is a field of `structure` or lies in one.
+pub(super) fn structure_holds_handle(structure: &Structure) -> bool {
     structure.fields.iter().any(|field| match &field.ty {
         FieldType::Handle(_) => true,
         FieldType::Structure(inner) => structure_holds_handle(inner),

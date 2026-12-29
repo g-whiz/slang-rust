@@ -1,9 +1,9 @@
 use std::path::PathBuf;
 
 use slango::__private::{
-    Access, ElementType, Field, FieldType, Interface, KernelInterface, LoadedModule, Parameter,
-    ParameterKind, Precompiled, RayTracingInterface, Scalar, Shape, Structure, UniformStructure,
-    ValueType,
+    Access, ElementType, Field, FieldType, HandleType, Interface, KernelInterface, LoadedModule,
+    Parameter, ParameterKind, Precompiled, RayTracingEntryPoint, RayTracingInterface,
+    RayTracingStage, Scalar, Shape, Structure, UniformStructure, ValueType,
 };
 
 use super::super::tests::{outside_helpers, rhi_form, wgpu_form};
@@ -1034,6 +1034,304 @@ fn a_leaf_inside_a_uniform_structure_that_cannot_be_a_rust_identifier_conflicts(
             "cannot name an item of the bindings: the parameter `params.super` of the kernel `main` becomes the Rust name `super`, which is not a Rust identifier".to_owned()
         )
     );
+}
+
+/// A kernel that the generator leaves out, because it uses an acceleration
+/// structure and a texture in a buffer inside the structure `Scene`, with
+/// `parameters` and `structures` of its own.
+fn left_out(
+    mut parameters: Vec<Parameter>,
+    mut structures: Vec<UniformStructure>,
+) -> KernelInterface {
+    parameters.extend([
+        Parameter {
+            path: "world".to_owned(),
+            kind: ParameterKind::AccelerationStructure { used: true },
+        },
+        leaf("scene.bias", float(1)),
+        image("scene.material.image"),
+    ]);
+    structures.push(uniform("scene", "Scene"));
+    with_structures(kernel("trace", parameters), structures)
+}
+
+fn assert_lacks(text: &str, names: &[&str]) {
+    for name in names {
+        assert!(!text.contains(name), "{name}\n{text}");
+    }
+}
+
+#[test]
+fn a_kernel_that_is_left_out_leaves_the_structs_of_its_values_and_elements() {
+    let mut parameters = vec![buffer("bodies", body())];
+    parameters.extend(light_leaves("scene.light"));
+    parameters.extend([leaf("material.scale", float(1)), image("material.image")]);
+    let text = format(vec![left_out(
+        parameters,
+        vec![
+            uniform("scene.light", "Light"),
+            uniform("material", "Material"),
+        ],
+    )]);
+    assert_contains(
+        &outside_helpers(&text),
+        &[
+            "pub const fn new(light: Light, bias: f32) -> Self {",
+            "pub const fn new(colour: [f32; 3], intensity: f32) -> Self {",
+        ],
+    );
+    assert_contains(
+        &wgpu_form(&text),
+        &[
+            "impl ::slango::__private::StructElement for Motion {",
+            "impl ::slango::__private::StructElement for Body {",
+        ],
+    );
+    assert_lacks(&text, &["struct Trace", "struct Material"]);
+}
+
+#[test]
+fn the_ray_tracing_items_that_are_left_out_leave_the_structs_of_their_structures() {
+    let mut module = precompiled(Vec::new());
+    let KernelInterface {
+        parameters,
+        structures,
+        ..
+    } = left_out(vec![buffer("motions", motion())], Vec::new());
+    module.interface.ray_tracing = RayTracingInterface {
+        entry_points: vec![RayTracingEntryPoint {
+            name: "castRays".to_owned(),
+            stage: RayTracingStage::RayGeneration,
+            uses_bindless: false,
+        }],
+        parameters,
+        structures,
+    };
+    let tokens = generate_precompiled(&module).expect("the bindings");
+    let text = super::super::pretty::unparse(tokens);
+    assert_contains(
+        &text,
+        &[
+            "pub struct Motion {",
+            "pub struct Scene {",
+            "compile_error!",
+        ],
+    );
+    assert_lacks(&text, &["RayTracingArgs"]);
+}
+
+#[test]
+fn a_structure_of_a_kernel_that_is_left_out_gives_way_when_its_name_is_taken() {
+    let other = || structure("Body", 4, vec![plain("mass", 0, float(1))]);
+    let holder = structure(
+        "Holder",
+        48,
+        vec![field("body", 0, FieldType::Structure(body()))],
+    );
+    let text = format(vec![
+        kernel("motion", vec![buffer("data", other())]),
+        left_out(
+            vec![
+                buffer("holders", holder),
+                buffer(
+                    "pairs",
+                    structure("Pair<float>", 4, vec![plain("a", 0, float(1))]),
+                ),
+                buffer(
+                    "shaders",
+                    structure("Shader", 4, vec![plain("a", 0, float(1))]),
+                ),
+            ],
+            Vec::new(),
+        ),
+    ]);
+    assert_contains(
+        &text,
+        &[
+            "pub const fn new(mass: f32) -> Self {",
+            "pub struct Motion {\n    kernel: ::slango::Kernel,",
+            "pub struct Scene {",
+        ],
+    );
+    assert_lacks(&text, &["Holder", "Pair", "for Shader"]);
+}
+
+#[test]
+fn a_structure_that_holds_one_without_a_struct_has_none_either() {
+    let mut parameters = light_leaves("outer.group.light");
+    parameters.push(leaf("outer.group.scale", float(1)));
+    parameters.push(leaf("outer.scale", float(1)));
+    let text = format(vec![
+        kernel("light", vec![buffer("data", motion())]),
+        left_out(
+            parameters,
+            vec![
+                uniform("outer", "Outer"),
+                uniform("outer.group", "Group"),
+                uniform("outer.group.light", "Light"),
+            ],
+        ),
+    ]);
+    assert_contains(
+        &text,
+        &[
+            "pub struct Light {\n    kernel: ::slango::Kernel,",
+            "pub struct Scene {",
+        ],
+    );
+    assert_lacks(&text, &["Group", "Outer"]);
+}
+
+#[test]
+fn two_different_structures_of_one_name_in_kernels_that_are_left_out_get_no_struct() {
+    let other = structure("Body", 4, vec![plain("mass", 0, float(1))]);
+    let text = format(vec![
+        left_out(vec![buffer("bodies", body())], Vec::new()),
+        left_out(vec![buffer("bodies", other)], Vec::new()),
+    ]);
+    assert_contains(&text, &["pub struct Motion {", "pub struct Scene {"]);
+    assert_lacks(&text, &["struct Body"]);
+}
+
+#[test]
+fn a_structure_that_gets_no_struct_leaves_its_rust_name_to_another_one() {
+    let different = |field| {
+        let light = structure("Light_Data", 8, vec![plain(field, 0, float(2))]);
+        left_out(vec![buffer("lights", light)], Vec::new())
+    };
+    let holding = |inner, parameter| {
+        left_out(
+            vec![leaf("first.scale", float(1)), parameter],
+            vec![
+                uniform("first", "Light_Data"),
+                uniform("first.inner", inner),
+            ],
+        )
+    };
+    let named_like_padding = structure("Light_Data", 8, vec![plain("_padding0", 4, float(1))]);
+    for mut kernels in [
+        vec![different("x"), different("y")],
+        vec![left_out(
+            vec![buffer("lights", named_like_padding)],
+            Vec::new(),
+        )],
+        vec![holding("Shader", leaf("first.inner.scale", float(1)))],
+        vec![holding("Material", image("first.inner.image"))],
+    ] {
+        kernels.push(left_out(
+            vec![leaf("second.power", float(1))],
+            vec![uniform("second", "LightData")],
+        ));
+        assert_contains(
+            &format(kernels),
+            &[
+                "pub struct LightData {",
+                "pub const fn new(power: f32) -> Self {",
+            ],
+        );
+    }
+}
+
+#[test]
+fn an_empty_structure_gets_a_struct_as_a_field_and_none_as_the_element_of_a_buffer() {
+    let empty = |name| structure(name, 0, Vec::new());
+    let holder = structure(
+        "Holder",
+        4,
+        vec![
+            field("marker", 0, FieldType::Structure(empty("Marker"))),
+            plain("mass", 0, float(1)),
+        ],
+    );
+    let text = format(vec![left_out(
+        vec![buffer("empties", empty("Empty")), buffer("holders", holder)],
+        Vec::new(),
+    )]);
+    assert_contains(
+        &text,
+        &[
+            "pub const fn new(marker: Marker, mass: f32) -> Self {",
+            "pub struct Scene {",
+        ],
+    );
+    assert_lacks(&text, &["struct Empty"]);
+}
+
+#[test]
+fn a_structure_of_a_kernel_that_is_left_out_has_no_field_for_an_unused_resource() {
+    let unused = Parameter {
+        path: "holder.world".to_owned(),
+        kind: ParameterKind::AccelerationStructure { used: false },
+    };
+    let text = format(vec![left_out(
+        vec![leaf("holder.weight", float(1)), unused],
+        vec![uniform("holder", "Holder")],
+    )]);
+    assert_contains(&text, &["pub const fn new(weight: f32) -> Self {"]);
+}
+
+#[test]
+fn a_value_that_is_an_element_only_in_a_kernel_that_is_left_out_gets_the_element_form() {
+    let light = structure(
+        "Light",
+        16,
+        vec![
+            plain("colour", 0, float(3)),
+            plain("intensity", 12, float(1)),
+        ],
+    );
+    let text = format(vec![
+        shade(),
+        left_out(vec![buffer("lights", light)], Vec::new()),
+    ]);
+    assert_eq!(
+        text.matches("StructElement for Light {").count(),
+        2,
+        "{text}"
+    );
+    assert_contains(&outside_helpers(&text), &["pub struct Params {"]);
+}
+
+#[test]
+fn a_value_whose_element_form_has_a_name_conflict_keeps_the_form_of_a_value() {
+    let padded = structure("Padded", 8, vec![plain("_padding0", 4, float(1))]);
+    let text = format(vec![
+        with_structures(
+            kernel("main", vec![leaf("data._padding0", float(1))]),
+            vec![uniform("data", "Padded")],
+        ),
+        left_out(vec![buffer("elements", padded)], Vec::new()),
+    ]);
+    assert_contains(
+        &outside_helpers(&text),
+        &[
+            "pub const fn new(_padding0: f32) -> Self {",
+            "pub struct Scene {",
+        ],
+    );
+    assert_lacks(&text, &["StructElement"]);
+}
+
+#[test]
+fn a_structure_beside_a_handle_in_an_unused_buffer_gets_its_struct() {
+    let entry = structure(
+        "Entry",
+        24,
+        vec![
+            field("image", 0, FieldType::Handle(HandleType::Texture)),
+            field("motion", 8, FieldType::Structure(motion())),
+        ],
+    );
+    let mut entries = buffer("entries", entry);
+    if let ParameterKind::Buffer { used, .. } = &mut entries.kind {
+        *used = false;
+    }
+    let text = format(vec![kernel("main", vec![entries])]);
+    assert_contains(
+        &wgpu_form(&text),
+        &["impl ::slango::__private::StructElement for Motion {"],
+    );
+    assert_lacks(&text, &["Entry"]);
 }
 
 #[test]

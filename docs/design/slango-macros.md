@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Draft |
-| Date | 2026-12-28 |
+| Date | 2026-12-29 |
 | Applies to | `crates/slango-macros`, `crates/slango-codegen`, and the hidden module `__private` of `crates/slango` |
 
 ## Abstract
@@ -681,11 +681,28 @@ The element form is built as follows:
 
 The uniform form is a plain struct with public fields, `new`, and the same derives, and with no `#[repr(C)]`, padding, or assertions. Its fields are the leaves and the nested structures whose path is the path of the structure followed by one name, in the order of their first leaf among the parameters. A leaf may be any plain value of SLM-17, such as a `bool`, a matrix, or an array.
 
-The documentation of the uniform form tells a user to create a value with `new` or `Default`. A struct expression stops compiling once the shader also uses the structure in a structured buffer, because the struct then takes the element form with its private field, while `new` and `Default` exist in both forms.
+The documentation of the uniform form tells a user to create a value with `new` or `Default`. A struct expression stops compiling once the shader also declares a structured buffer of the structure, because the struct then takes the element form with its private field, while `new` and `Default` exist in both forms.
 
 The arguments struct has one field for each outermost uniform structure, at the place of its first leaf, and the dispatch sets every leaf by its dotted path, such as `params.light.colour`. Section 7.2 states which constant buffers count as such a structure. A uniform structure with no leaves still gets its field, after the other parameters.
 
-A structure that is both an element and a uniform value is emitted once in the element form, which serves both, whichever use comes first. Every use of one structure name must give the same field names and Rust types, and two uses as an element must also give the same layout. Otherwise the generator reports a name conflict (Section 7.4).
+A structure that is both an element and a uniform value is emitted once in the element form, which serves both, whichever use comes first. Every use of one structure name by the generated items must give the same field names and Rust types, and two uses as an element must also give the same layout. Otherwise the generator reports a name conflict (Section 7.4).
+
+A generated item needs the structures of the parameters for which it has a field, including those that only a descriptor handle names. Every other structure that a kernel or the ray tracing items declare as a plain value, as the element of a structured buffer, or as a field of such an element also gets a struct. This includes the structures of a kernel or of ray tracing items that Section 7.5 leaves out, and those of a parameter for which the item has no field.
+
+Release `1.0.0` generated these structs, so a program can name them. An unused structure must not make a shader fail, so a structure that no generated item needs gets no struct, and causes no error, in these cases:
+
+- It holds a descriptor handle, or the shader reaches it only through one.
+- Section 7.5 does not support it, for example because of the type of a field or a resource inside it.
+- It or one of its fields has a name conflict, such as two fields with one Rust name (Section 7.4).
+- It holds a structure to which one of these cases applies.
+
+A buffer inside such a structure that holds more than plain values and descriptor handles is none of these cases. The struct only has no field for it.
+
+The generated items and the structures that they need take their names first. Of two other structures with different Slang names and one Rust name, the first that can have a struct gets it. Of two different structures with one Slang name, only one that a generated item needs gets a struct.
+
+The generator leaves a kernel or the ray tracing items out only when the first error that it finds there has the kind `Unsupported`. A name conflict that it finds there before the unsupported parameter therefore still fails the shader.
+
+A structure that the generated items need only as a plain value gets the element form when any kernel or the ray tracing items, left out or not, declare it as an element or as a field of one. If the generator cannot emit that form, the structure keeps the uniform form without an error.
 
 A generated `new` with more than seven arguments carries `#[expect(clippy::too_many_arguments, reason = "...")]`, whose reason says that `new` takes one argument for each field of the Slang structure. Without it, Clippy's default limit of seven arguments fires in the crate that calls the macro.
 
@@ -693,7 +710,7 @@ The cost is that a crate that raises `too-many-arguments-threshold` in its Clipp
 
 ### 7.4. Names
 
-SLM-19. The generator MUST derive each Rust name from its Slang name by fixed rules and MUST report a compile error that names both Slang names when two generated items or fields get the same Rust name.
+SLM-19. The generator MUST derive each Rust name from its Slang name by fixed rules and MUST report a compile error that names both Slang names when two generated items or fields get the same Rust name. Section 7.3 has the exception for a structure that no generated item needs.
 
 A silent rename would make the generated API depend on the order of declarations.
 
@@ -723,7 +740,7 @@ This table shows the conversions:
 
 These names follow C-CASE and API-3 of the coding standard, so a generated item reads like any other Rust item.
 
-These are compile errors of the kind `NameConflict`:
+These are compile errors of the kind `NameConflict`, apart from the exception of Section 7.3:
 
 - A name that is not a Rust identifier: `self`, `Self`, `super`, `crate`, `_`, an empty name, a name that starts with a digit, a structure name such as `Pair<float>`, and a name with a character that is not ASCII, which is rejected and never mapped.
 - A name that every module takes: the type `Shader` and the methods `load` and `module` of `Shader`. The names of the two link methods are not taken (SLM-40).
@@ -739,7 +756,7 @@ The message names the two items in the order in which they take the name: `Shade
 
 ### 7.5. Unsupported Input
 
-The generator reports each of these as an error of the kind `Unsupported` (SLM-20), which the macro reports as a compile error, apart from the exception for the backend `rhi` below:
+The generator reports each of these as an error of the kind `Unsupported` (SLM-20), which the macro reports as a compile error, apart from the exception of Section 7.3 and the exception for the backend `rhi` below:
 
 - A structured buffer whose element is not `i32`, `u32`, `f32`, or an array of four of them, which are the scalar and array types of `Element`. Examples are a vector of 2 or 3 components such as `float3`, `bool`, another plain type such as `half` or `vector<double,2>`, and a matrix, an array, or another composite type.
 - A parameter that `precompile_file` of `slango` rejects with `UnsupportedParameter`, such as a 64-bit or 16-bit scalar value. The error of `slango` is the source.
@@ -756,7 +773,7 @@ A structure that is not a uniform structure gets no generated struct, so its mem
 
 The exception covers a refusal of the generator itself for a kernel that uses an acceleration structure or takes descriptor handles, or for the ray tracing items (Section 7.8). A kernel takes handles when its code uses the bindless heap or a structured buffer that holds handles. All these items exist on the backend `rhi` only, so a program on the backend `wgpu` does not need them.
 
-The function `bindings` leaves the kernel or the ray tracing items out, with every struct that only they use, and the documentation of `Shader` does not name them. For each kernel left out, and for the ray tracing items, the generated code holds one `compile_error!` with the text of the error inside `rhi_only!`. The build with `rhi` therefore fails with that text, and the build with `wgpu` compiles.
+The function `bindings` leaves out only the kernel or the ray tracing items, and the documentation of `Shader` does not name them. Section 7.3 states which of their structures get a struct. For each kernel left out, and for the ray tracing items, the generated code holds one `compile_error!` with the text of the error inside `rhi_only!`. The build with `rhi` therefore fails with that text, and the build with `wgpu` compiles.
 
 A global parameter belongs to every kernel. When a module also has a kernel that uses no acceleration structure and takes no handles, an unsupported global parameter of that kernel is therefore an error on both backends. The refusals whose source is an error of `slango`, such as that of a `Tuple` that can hide a handle (SLO-115 of `docs/design/slango.md`), and that of a path that is not valid UTF-8, are always errors on both.
 
@@ -1324,6 +1341,7 @@ The stage enumerations, `ShaderHitGroup`, and `RayTracingPipelineOptions` hold p
 - An unsupported global parameter that a kernel without an acceleration structure shares with a kernel that uses one, or with the ray tracing items, in `an_unsupported_parameter_that_a_plain_kernel_shares_with_rhi_only_items_is_an_error`. The generation fails with the kind `Unsupported`.
 - An acceleration structure and a byte-address buffer that the kernel does not use, directly in a uniform structure and in a buffer inside one, in `an_unused_resource_at_any_depth_inside_a_uniform_structure_is_left_out`.
 - Two kernels that share a uniform structure with an acceleration structure, which only one of them uses, in `a_kernel_that_does_not_use_the_acceleration_structure_of_a_uniform_structure_is_generated`. The kernel that uses it is refused on the backend `rhi` only, and the other keeps its method on both backends.
+- The structures that no generated item needs (Section 7.3), which the module `src/emit/structs/declared.rs` collects. The cases are the values and the elements of a kernel and of ray tracing items that are left out, a structure beside a handle in an unused buffer, and a structure that gets no struct because of a resource, a handle, its size, its name, or a structure that it holds. They also cover a Rust name that passes to the next structure, a buffer without a field, and a value that gets the element form or keeps the uniform form.
 - The conversion of names, raw keywords, each conflict of Section 7.4, each unsupported case of Section 7.5, with a resource one level and two levels deep in a uniform structure, and the lint exception of a `new` with more than seven arguments.
 
 The module `ffi` of its integration-test binary `tests/codegen/` (TEST-10) compiles the test shaders under `tests/codegen/shaders/` with Slang. It compares the formatted expansion with `insta` snapshots of these shaders:
@@ -1356,12 +1374,13 @@ Further `ffi` tests of `slango-codegen` check:
 - A kernel that uses two parameters with one path, in `shared_name.slang`, which fails with a cause that names the kernel and the path.
 - A texture in a constant buffer inside a structure that also holds a value, in `texture_beside_value.slang`, and the same structure without the value but beside a global `uniform float`, in `texture_beside_global_value.slang`. Both fail with kind `Unsupported`.
 - A kernel with a `Tuple` parameter, in `tuple.slang`, which fails with kind `Unsupported` and a cause that names the parameter and the kernel.
+- The structs of a kernel that is left out, in `refused-kernel.slang`, which the test reads from `crates/slango-macros/tests/macros/shaders/`, so that one shader serves both crates.
 
 `slango-macros` has unit tests of the parser of its input in `src/lib.rs`, and one integration-test binary, `tests/macros/`:
 
 - The module `bindings` calls the macro. It resolves `shaders/saxpy.slang` from `tests/macros/bindings.rs` and `../shaders/scale.slang` from `tests/macros/bindings/nested.rs` (SLM-10). It also calls the second form of SLM-9 with a doc comment and the visibility `pub(crate)`, and with a `#[cfg]` that leaves the module out.
 - The module `build_script` tests the logic of the build script against a fake environment (Section 6.3).
-- The module `structs` checks the round trip of `write_bytes` and `read_bytes` for generated structs over many seeds, the rejection of bytes of another length, and that `write_bytes` puts each scalar at the `offset_of!` of its field, nested fields included, and zero in the padding. It also checks that `Default` gives zeros and that a struct without an `f32` is the key of a hash set.
+- The module `structs` checks the round trip of `write_bytes` and `read_bytes` for generated structs over many seeds, the rejection of bytes of another length, and that `write_bytes` puts each scalar at the `offset_of!` of its field, nested fields included, and zero in the padding. It also checks that `Default` gives zeros and that a struct without an `f32` is the key of a hash set. One test creates the structs of `refused-kernel.slang`, whose kernel `shade` is left out.
 - The module `ffi` runs trybuild with one passing case and with compile-fail cases for a Slang compile error, an unsupported parameter, an unsupported `bool` field, a name conflict, input that is no string literal, a string literal with a suffix, a malformed second form, a failure of a file that the second form names, and the two ray tracing cases below. The expected text of a Slang error contains Slang's messages, so a move of the recorded Slang can change it (SLM-22).
 - The module `bindings` also asserts SLM-21 on the generated code of `saxpy.slang`. Six uses of the macro `assert_not_impl!` assert that the generated `saxpy::Shader`, the kernel struct `saxpy::Saxpy`, and the arguments struct `saxpy::SaxpyArgs<'static>` each implement neither `Send` nor `Sync`. The macro has a file of its own, `tests/macros/assert_not_impl.rs`, which the examples test binary includes with `#[path]`. Each use is a `const _` item that declares a helper trait with one implementation for every type and a second for every type that implements the trait under test. Naming an item of the helper trait for the type is then ambiguous when the type implements that trait, so the test binary fails to compile.
 - The assertions are not trybuild cases, because the expected text of a trybuild case holds the notes of error E0277 as one rustc version words them, and the latest stable rustc, which CI installs, can word them differently. They depend on no compiler message, so they also cover `Shader` and the arguments struct, whose notes pass through private fields of `slango`. They are not doctests either, because a doctest cannot resolve the relative path of the macro.
@@ -1558,7 +1577,7 @@ The last limit concerns every program that binds a buffer of a generated struct 
 
 These are not determined: the macro in rust-analyzer and in a cross build that links, and the rpath alone on macOS without `DYLD_LIBRARY_PATH` (SLMA-5).
 
-cargo-semver-checks treats the hidden module `__private` of `slango` as outside the public API. It checks `slango-macros`, but not the grammar of the input of `shader!` or the shape of the generated code (Section 9.3 of `docs/design/tooling.md`). The section "Versions" of the crate documentation of `slango-macros` MUST therefore state what a user can rely on: a later minor version keeps the names, signatures, and fields of the generated items for the same shader, apart from the structs that the backend `wgpu` no longer has (Section 14.7). It may add methods, trait implementations, items, and fields of `ShaderHitGroup` and `RayTracingPipelineOptions`. The section also lists the reserved names of SLM-19.
+cargo-semver-checks treats the hidden module `__private` of `slango` as outside the public API. It checks `slango-macros`, but not the grammar of the input of `shader!` or the shape of the generated code (Section 9.3 of `docs/design/tooling.md`). The section "Versions" of the crate documentation of `slango-macros` MUST therefore state what a user can rely on: a later minor version keeps the names, signatures, and fields of the generated items for the same shader. It may add methods, trait implementations, items, and fields of `ShaderHitGroup` and `RayTracingPipelineOptions`. The section also lists the reserved names of SLM-19.
 
 ### 14.7. Migration
 
@@ -1568,7 +1587,7 @@ The section "Changes from 1.0.0" does not name the version that carries its chan
 
 - The generated structs have the new methods of Sections 7.11 and 7.12, and `Shader` has the new method `ray_tracing_pipeline_with` of M23 (SLM-60). An inherent method that a program defines under one of these names on the same struct is a duplicate definition, so the program no longer compiles.
 - The error for a kernel that uses two parameters with one path names the kernel and the path (Section 5.2). In most cases, the release `1.0.0` reported two items that become one Rust name instead. No program that compiled is affected.
-- The generator refuses a buffer that a generated struct cannot hold (Section 7.5). The release `1.0.0` generated code that named a missing field, so rustc failed inside that code. A file that compiled with the feature `wgpu` of `slango` still does, through the exception of that section, but without the structs that only the items left out use, so a program that names one of them there no longer compiles.
+- The generator refuses a buffer that a generated struct cannot hold (Section 7.5). The release `1.0.0` generated code that named a missing field, so rustc failed inside that code. A file that compiled with the feature `wgpu` of `slango` still does, through the exception of that section.
 - On the backend `wgpu`, a file whose only unsupported parameters fall under the exception of Section 7.5 now compiles. The release `1.0.0` refused it.
 - The generator now accepts a uniform structure with a direct member that is an acceleration structure or a byte-address buffer when the kernel does not use that member. The release `1.0.0` refused it.
 - A `DescriptorHandle` has a handle type of `slango`, where the release `1.0.0` took it for a `uint2`. A program that uses the generated items of a file with handles can therefore stop compiling. SLM-50 to SLM-52 and SLM-54 state the new items and the refusals.
@@ -1619,7 +1638,7 @@ This table lists every labelled requirement of this document with a one-line sum
 | SLM-16 | 7.1 | Each kernel struct dispatches through the public call API with literal paths. |
 | SLM-17 | 7.2 | Parameters map to field types by the table of Section 7.2. |
 | SLM-18 | 7.3 | Element structs are `#[repr(C)]` with padding, `new`, layout assertions, and `StructElement`. |
-| SLM-19 | 7.4 | Names follow fixed rules, and a conflict or a reserved name is a compile error. |
+| SLM-19 | 7.4 | Names follow fixed rules, and a conflict or a reserved name is a compile error, except for a structure that no generated item needs. |
 | SLM-20 | 8 | `slango-codegen` has one `Error` type with four kinds. |
 | SLM-21 | 9 | `Shader`, kernel structs, arguments structs that hold a reference, and `ShaderRayTracingPipeline` are neither `Send` nor `Sync`, asserted at compile time. |
 | SLM-22 | 10 | A move of the recorded Slang updates the expected text of the compile-fail tests. |

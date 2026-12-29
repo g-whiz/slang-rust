@@ -219,8 +219,7 @@
 //!
 //! The generated code is part of what this crate promises: a later minor
 //! version keeps the names, the signatures, and the fields that the macro
-//! generates for a Slang file, apart from the structs that
-//! [Changes from 1.0.0](#changes-from-100) names. It can add these:
+//! generates for a Slang file. It can add these:
 //!
 //! - Methods and trait implementations of the generated types, and new items.
 //!   Reach the items through the module that holds them or import them by
@@ -504,9 +503,7 @@
 //! The promise of Semantic Versioning covers the input that [`shader!`]
 //! accepts and the generated items that its documentation describes, with
 //! their names, fields, and signatures. The rest of the generated code can
-//! change in a minor release. [Changes from 1.0.0](#changes-from-100) states
-//! one exception to the promise, for some structs with the feature `wgpu` of
-//! `slango`.
+//! change in a minor release.
 //!
 //! The generated items follow the Slang file. A change of the file can change
 //! them, whatever the version of this crate.
@@ -626,9 +623,7 @@
 //! becomes a generated struct, and [Limits](#limits) shows what to write
 //! instead. With the release `1.0.0`, the compiler reported a missing field
 //! inside the generated code. A file that compiled with the feature `wgpu` of
-//! `slango` still does. With that feature, it no longer has a generated struct
-//! that only the items left out use, as the documentation of [`shader!`]
-//! describes, so a program that names such a struct there no longer compiles.
+//! `slango` still does.
 //!
 //! With the feature `wgpu`, the macro no longer refuses a parameter without a
 //! Rust type, such as a structured buffer of `float3`, when only a kernel that
@@ -964,9 +959,19 @@ const EXPECTED_PATH: &str =
 /// `rhi` of `slango` when it belongs to a kernel that uses an acceleration
 /// structure or takes descriptor handles, or to the items for ray tracing
 /// pipelines, because these exist only with that feature. With the feature
-/// `wgpu`, the file compiles. The generated code then leaves out every struct
-/// that only they use, and the documentation of `Shader` does not name the
+/// `wgpu`, the file compiles. The generated code then leaves out only the
+/// kernel or those items, and the documentation of `Shader` does not name the
 /// kernel.
+///
+/// A structure that only they take still gets its struct, except in these
+/// cases, which cause no error:
+///
+/// - It holds a descriptor handle, or the shader reaches it only through one.
+/// - The macro cannot generate its struct, for example because a field has no
+///   Rust type.
+/// - Its name, or the name of one of its fields, gives a Rust name that is
+///   taken or not usable.
+/// - It holds a structure to which one of these cases applies.
 ///
 /// Every kernel takes each global parameter, so a global parameter without a
 /// Rust type is an error with both features when the file also has a kernel

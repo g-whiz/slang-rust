@@ -18,6 +18,14 @@ pub(crate) mod layouts {
     slango_macros::shader!("shaders/layouts.slang");
 }
 
+#[expect(
+    clippy::partial_pub_fields,
+    reason = "each generated structure keeps its padding private"
+)]
+mod refused_kernel {
+    slango_macros::shader!("shaders/refused-kernel.slang");
+}
+
 mod blocks {
     slango_macros::shader!("shaders/blocks.slang");
 }
@@ -59,6 +67,14 @@ fn the_default_of_a_generated_struct_is_zero_in_every_field() {
         blocks::Settings::default(),
         blocks::Settings::new(0.0, blocks::Range::new(0, 0), [0.0; 3])
     );
+}
+
+#[test]
+fn the_structs_of_a_kernel_that_is_left_out_exist_on_the_backend_wgpu() {
+    let sun = refused_kernel::Light::new([1.0, 2.0, 3.0], 4.0);
+    round_trip(sun);
+    let scene = refused_kernel::Scene { bias: 0.5, sun };
+    assert_eq!(scene, refused_kernel::Scene::new(0.5, sun));
 }
 
 #[test]

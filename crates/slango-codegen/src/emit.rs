@@ -62,6 +62,12 @@ pub(crate) fn bindings(precompiled: &Precompiled) -> Result<TokenStream> {
         .iter()
         .any(|entry_point| entry_point.stage == RayTracingStage::RayGeneration)
         .then_some(ray_tracing);
+    let declared: Vec<Inputs<'_>> = kernels
+        .iter()
+        .map(|kernel| Inputs::declared_by_kernel(kernel, pointees))
+        .chain(ray_tracing.map(|items| Inputs::declared_by_ray_tracing(items, pointees)))
+        .collect();
+    let declared = structs::Declared::collect(&declared, pointees);
     let Planned {
         kernels: planned,
         ray_tracing,
@@ -104,7 +110,7 @@ pub(crate) fn bindings(precompiled: &Precompiled) -> Result<TokenStream> {
         }
     });
     let Kernels { items, methods } = Kernels::generate(planned, &mut types, &mut shader_items)?;
-    let structure_items = structures.items(&mut types)?;
+    let structure_items = structures.items(&declared, &mut types)?;
     let link_methods = link_methods(kernels);
 
     Ok(quote! {
