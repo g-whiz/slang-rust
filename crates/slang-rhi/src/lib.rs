@@ -394,16 +394,19 @@
 //!   the buffer for it.
 //! - On Vulkan, slang-rhi clamps the depth of a fragment outside the range
 //!   from 0 to 1 instead of clipping the triangle, as Direct3D 12 does.
-//! - On Direct3D 12, slang-rhi can fail to create a program with both a
-//!   `ConstantBuffer` parameter and a global `uniform` parameter, or a compute
-//!   or render pipeline from it. The error of the pipeline has no diagnostics.
-//!   By a calculation from the source code of slang-rhi, which was not run on
-//!   Direct3D 12, a kernel can instead read the values of another constant
-//!   buffer, without an error. This needs two or more `ConstantBuffer`
-//!   parameters beside the global `uniform`, no plain `uniform` parameter of the
-//!   entry point, and code that does not use the first constant buffer. A
-//!   `ParameterBlock` in place of each `ConstantBuffer`, or no global `uniform`,
-//!   avoids both.
+//! - On Direct3D 12, a shader with both a `ConstantBuffer` parameter and a
+//!   global `uniform` parameter can give wrong results without an error,
+//!   through a defect of slang-rhi. Use a `ParameterBlock` in place of each
+//!   `ConstantBuffer`, or declare no global `uniform` beside them. In a test on
+//!   WARP, the software adapter of Windows, a kernel that used only the second
+//!   of two `ConstantBuffer` parameters read the values of the first, and the
+//!   debug device of slang-rhi reported nothing. For other such shaders,
+//!   slang-rhi can fail to create the program or its compute or render
+//!   pipeline, and the error of the pipeline has no diagnostics. Without a
+//!   global `uniform`, the creation of the pipeline can also fail for a
+//!   `ConstantBuffer` that holds both plain values and another
+//!   `ConstantBuffer`. This was observed only on Linux with vkd3d-proton, which
+//!   implements Direct3D 12 on Vulkan.
 //! - On Direct3D 12, slang-rhi takes the descriptors of every command buffer
 //!   from one heap of 1,000,000 descriptors and does not check that the heap
 //!   is full. A program that keeps thousands of finished command buffers, or

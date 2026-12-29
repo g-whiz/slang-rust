@@ -2,9 +2,10 @@
 //! `ParameterBlock` parameters, which `ShaderObject::object` returns.
 //!
 //! No kernel here that has a `ConstantBuffer` or a `cbuffer` also declares a
-//! global `uniform`, because that combination fails to create a compute
-//! pipeline on Direct3D 12 through a defect of slang-rhi. The kernels with a
-//! global `uniform` use a `ParameterBlock`, which works on both APIs.
+//! global `uniform`, because on Direct3D 12 that combination can fail to create
+//! a compute pipeline or give wrong results, through a defect of slang-rhi. The
+//! kernels with a global `uniform` use a `ParameterBlock`, which works on both
+//! APIs.
 
 use slang_rhi::{ErrorKind, Operation};
 

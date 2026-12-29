@@ -402,8 +402,11 @@ impl Device {
     /// - [`ErrorKind::Compile`] when Slang or slang-rhi cannot generate the
     ///   code of a kernel for the device or create its pipeline. On Direct3D
     ///   12, this happens for a thread group larger than the DXIL compiler
-    ///   allows and, through a defect of slang-rhi, for a kernel that uses both
-    ///   a `ConstantBuffer` and a global `uniform`.
+    ///   allows. Through a defect of slang-rhi, it can also happen there for a
+    ///   kernel with both a `ConstantBuffer` and a global `uniform`. Such a
+    ///   kernel can also load and then give wrong results without an error.
+    ///   [Choosing a backend](crate#choosing-a-backend) says what to write
+    ///   instead.
     /// - [`ErrorKind::UnsupportedParameter`] when a kernel uses a resource
     ///   inside a structure that is not the element of a constant buffer or a
     ///   parameter block, or a constant buffer whose element is not a

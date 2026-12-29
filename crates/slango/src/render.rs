@@ -172,7 +172,11 @@ impl RenderPipeline {
     /// - [`ErrorKind::Compile`] when slang-rhi cannot compile the two entry
     ///   points together or create the pipeline from them, such as on
     ///   Direct3D 12 for entry points that use both a `ConstantBuffer` and a
-    ///   global `uniform`, which a defect of slang-rhi makes fail.
+    ///   global `uniform`, through a defect of slang-rhi. The same defect gave a
+    ///   kernel wrong values without an error. From the cause, a draw can read
+    ///   wrong values too, but this was not observed.
+    ///   [Choosing a backend](crate#choosing-a-backend) says what to write
+    ///   instead.
     /// - [`ErrorKind::Unsupported`] on a device of the type `DeviceType::Cuda`
     ///   or `DeviceType::Cpu`, which has no render pipelines, and when an
     ///   entry point reaches a resource through a handle and

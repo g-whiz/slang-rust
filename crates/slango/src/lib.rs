@@ -360,10 +360,16 @@
 //!   `bwd_diff` in this way, fails with [`ErrorKind::UnsupportedShader`] and
 //!   a message such as `Expression [31] can't be introduced`.
 //!   [`FunctionCall::backward`] on the function itself avoids it.
-//! - With the feature `rhi` on Direct3D 12, every call of a function fails
-//!   with [`ErrorKind::Compile`] when its module declares a global `uniform`
-//!   value. A field of a `ConstantBuffer` in place of the global value avoids
-//!   it.
+//! - With the feature `rhi` on Direct3D 12, a call of a function can give a
+//!   wrong result without an error, or fail with [`ErrorKind::Compile`], when
+//!   its module declares a global `uniform` value. The cause is a defect of
+//!   slang-rhi. Put the value into a field of a `ConstantBuffer` instead, and
+//!   declare no global `uniform` in the module. A `ParameterBlock` beside the
+//!   global `uniform` does not help here, because each call keeps its arguments
+//!   in a `ConstantBuffer` of its own. In a test on WARP, the software adapter
+//!   of Windows, the module also had a `ConstantBuffer` that the function did
+//!   not use. The call returned `Ok` but wrote no result, so the output kept
+//!   its old value.
 //! - With the feature `wgpu` on macOS, a kernel or a function reads wrong
 //!   values from an array in a constant buffer whose elements are smaller
 //!   than 16 bytes, such as a `float s[4]` in a `cbuffer`, and from the
@@ -1068,20 +1074,21 @@ wgpu. The example `windowed-renderer` does this with winit.
 //! - On the backend `rhi` on Vulkan, the part of a triangle outside the depth
 //!   range 0 to 1 is drawn with its depth clamped, while the backend `wgpu`
 //!   and the backend `rhi` on Direct3D 12 clip it.
-//! - On the backend `rhi` on Direct3D 12, a kernel or a render pipeline
-//!   whose shader declares both a `ConstantBuffer` and a global `uniform` can
-//!   fail, through a defect of slang-rhi. The load of the kernel and
-//!   [`RenderPipeline::new`] then fail with [`ErrorKind::Compile`]. By a
-//!   calculation from the source code of slang-rhi, which was not run on
-//!   Direct3D 12, a kernel can instead read the values of another constant
-//!   buffer, without an error. This needs two or more `ConstantBuffer`
-//!   parameters beside the global `uniform`, no plain `uniform` parameter of the
-//!   entry point, and code that does not use the first constant buffer. A
-//!   `ParameterBlock` in place of each constant buffer, or no global `uniform`
-//!   beside them, avoids both.
+//! - On the backend `rhi` on Direct3D 12, a shader that declares both a
+//!   `ConstantBuffer` and a global `uniform` can give wrong results without an
+//!   error, through a defect of slang-rhi. Use a `ParameterBlock` in place of
+//!   each `ConstantBuffer`, or declare no global `uniform` beside them. In a
+//!   test on WARP, the software adapter of Windows, a kernel that used only the
+//!   second of two `ConstantBuffer` parameters read the values of the first. For
+//!   other such shaders, the load of the kernel and [`RenderPipeline::new`] can
+//!   fail with [`ErrorKind::Compile`]. Without a global `uniform`, the creation
+//!   of the pipeline can also fail for a `ConstantBuffer` that holds both plain
+//!   values and another `ConstantBuffer`. This was observed only with slang-rhi
+//!   on Linux through vkd3d-proton, which implements Direct3D 12 on Vulkan.
 //! - Some Slang code runs on the backend `rhi` and hangs, is rejected, or
-//!   reads wrong values on the backend `wgpu`, and every function of a module
-//!   with a global `uniform` fails on the backend `rhi` on Direct3D 12.
+//!   reads wrong values on the backend `wgpu`. On the backend `rhi` on Direct3D
+//!   12, a call of a function in a module with a global `uniform` can fail or
+//!   give a wrong result without an error.
 //!   [Functions and gradients](#functions-and-gradients) lists these cases.
 //! - Cooperative vectors need the backend `rhi`, and there a Vulkan device
 //!   that offers them, as [Cooperative vectors](#cooperative-vectors)
