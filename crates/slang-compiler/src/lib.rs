@@ -245,11 +245,20 @@
 //!   takes or returns a type of the raw bindings, such as [`OptionName::new`].
 //! - The re-exported crate [`slang_compiler_sys`], apart from the items that
 //!   its own documentation names as stable.
+//! - Every item that the documentation hides. Only the other crates of the
+//!   slang-rust project use them.
 //!
 //! The raw bindings follow the headers of the Slang that the build links, so
 //! another Slang can change them without a new release of this crate.
 //!
+//! A minor or patch release may refuse input that an earlier release accepted
+//! when that input let a program reach memory it must not reach, or gave wrong
+//! results without an error.
+//!
 //! # Changes from 0.2.0-alpha.1
+//!
+//! This section describes the release `1.0.0`. The section
+//! [Changes from 1.0.0](#changes-from-100) describes the later changes.
 //!
 //! The crate is tested with Slang 2026.23.1, which a build with the feature
 //! `vendored` also links. In a build with that Slang, [`OptionName`] accepts
@@ -306,6 +315,31 @@
 //! - Equality and hashing of the handles [`Type`](reflection::Type),
 //!   [`Function`](reflection::Function), [`Variable`](reflection::Variable),
 //!   and [`Generic`](reflection::Generic), by identity within one session.
+//!
+//! # Changes from 1.0.0
+//!
+//! No program that was written for `1.0.0` needs a change.
+//!
+//! [`TypeLayout::find_field_index_by_name`](reflection::TypeLayout::find_field_index_by_name)
+//! no longer ends the process for these layouts:
+//!
+//! - In a structure that inherits, it finds the fields that the structure declares
+//!   itself, and fails with [`ErrorKind::InvalidArgument`] for an inherited field.
+//! - In a `Tuple` or an `Optional`, whose parts have no names, it returns `None`.
+//!
+//! These items are new:
+//!
+//! - [`ComponentType::rename_entry_point`] gives an entry point another name in the
+//!   generated code. Its errors report [`Operation::RenameEntryPoint`].
+//! - [`Metadata::uses_bindless_resource_heap`] returns whether the generated code
+//!   reaches resources through the bindless resource heap.
+//! - These methods of [`Type`](reflection::Type) recognize types of the core module
+//!   and return their parts:
+//!   - [`Type::is_descriptor_handle`](reflection::Type::is_descriptor_handle) and
+//!     [`Type::first_type_argument`](reflection::Type::first_type_argument)
+//!   - [`Type::optional_value`](reflection::Type::optional_value)
+//!   - [`Type::is_structured_buffer`](reflection::Type::is_structured_buffer) and
+//!     [`Type::structured_buffer_element`](reflection::Type::structured_buffer_element)
 
 #![expect(
     unsafe_code,

@@ -236,7 +236,9 @@ impl Texture {
     ///   that a CUDA device does not offer, such as one that a shader writes,
     ///   and for every texture on a device of the type `DeviceType::Cpu`.
     /// - [`ErrorKind::Backend`] when the backend reports an error, such as a
-    ///   lack of memory, while it creates the texture.
+    ///   lack of memory, while it creates the texture, or when a Vulkan device
+    ///   does not support [`TextureFormat::Depth32Float`] as a depth target with
+    ///   the feature `rhi`.
     pub fn new(device: &Device, options: &TextureOptions) -> Result<Self> {
         let layout = options.layout(&device.backend().texture_limits())?;
         Self::create(device, layout, options.has_storage(), None)

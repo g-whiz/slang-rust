@@ -285,7 +285,13 @@
 //! does not cover, such as its module `wgpu_30`, are not covered here either
 //! and can change in a minor release.
 //!
+//! A minor or patch release may refuse input that an earlier release accepted
+//! when that input let a program reach memory it must not reach, or gave wrong
+//! results without an error.
+//!
 //! # Changes from 0.2.0-alpha.1
+//!
+//! This section describes the release `1.0.0`.
 //!
 //! These changes can stop the build of a program that was written for the
 //! published release `0.2.0-alpha.1` of this crate:
@@ -309,6 +315,12 @@
 //!   as after the program has loaded a changed shader.
 //! - The re-export of [`slango`], as
 //!   [The version of slango](#the-version-of-slango) describes.
+//!
+//! # Changes from 1.0.0
+//!
+//! The items of this crate did not change. A program can still need a change
+//! because of the re-exported crate `slango`, whose
+//! [crate documentation](slango#changes-from-100) lists its changes.
 
 mod device;
 mod error;

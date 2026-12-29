@@ -346,7 +346,7 @@ fn a_read_back_of_a_buffer_of_handles_gives_their_bytes_and_leaves_them_known() 
     let mut out = [0; 16];
     let start = Instant::now();
     while !readback
-        .read(&mut out)
+        .read_into(&mut out)
         .expect("slang-rhi reads the read-back")
     {
         assert!(start.elapsed() < TIMEOUT, "the read-back is never ready");

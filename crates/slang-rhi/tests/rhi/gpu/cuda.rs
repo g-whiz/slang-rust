@@ -456,7 +456,10 @@ fn a_texture_that_a_shader_writes_is_refused_on_cuda() {
     let support = device
         .format_support(format)
         .expect("slang-rhi reports the support");
-    assert!(!support.contains(FormatSupport::STORAGE), "{support:?}");
+    assert!(
+        !support.contains(FormatSupport::UNORDERED_ACCESS),
+        "{support:?}"
+    );
     let desc = TextureDesc::new([4, 4], format, TextureUsage::UNORDERED_ACCESS);
     let error = device
         .create_texture(&desc, None)

@@ -80,7 +80,8 @@ impl Sampler {
     /// - [`ErrorKind::InvalidArgument`] when the largest anisotropy is not from
     ///   1 to 16, or is above 1 without a linear filter and a linear mip
     ///   filter, and when the range of mip levels does not satisfy
-    ///   `0.0 <= min <= max` with finite numbers.
+    ///   `0.0 <= min <= max` with finite numbers. With the feature `rhi`, also
+    ///   when `min` is above 1000.
     /// - [`ErrorKind::Unsupported`] for an anisotropy above 1 with the feature
     ///   `rhi`, for a comparison on a device that does not offer it, and on a
     ///   device of the type `DeviceType::Cpu`, which has no samplers.
@@ -198,11 +199,11 @@ impl fmt::Debug for Sampler {
 /// # Examples
 ///
 /// See the example of [`Sampler::new`].
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 #[expect(
     clippy::partial_pub_fields,
-    reason = "the options with floating-point numbers are stored as bits, which only the setters write"
+    reason = "the range of mip levels holds floating-point numbers, which are stored as bits so that the options implement Eq and Hash"
 )]
 pub struct SamplerOptions {
     /// How the sampler reads a texture between the centres of its pixels,
@@ -213,11 +214,27 @@ pub struct SamplerOptions {
     pub address_mode: AddressMode,
     /// How the sampler reads a texture between two of its mip levels.
     pub mip_filter: FilterMode,
-    /// The largest anisotropy, or `None` for 1.
-    max_anisotropy: Option<u32>,
+    /// The largest anisotropy, as [`SamplerOptions::with_max_anisotropy`]
+    /// describes it.
+    pub max_anisotropy: u32,
+    /// How the sampler compares depths, as [`SamplerOptions::with_compare`]
+    /// describes it, or `None` for a sampler without a comparison.
+    pub compare: Option<CompareFunction>,
     /// The bits of the smallest and the largest mip level.
     level_range: Option<[u32; 2]>,
-    compare: Option<CompareFunction>,
+}
+
+impl Default for SamplerOptions {
+    fn default() -> Self {
+        Self {
+            filter: FilterMode::default(),
+            address_mode: AddressMode::default(),
+            mip_filter: FilterMode::default(),
+            max_anisotropy: 1,
+            compare: None,
+            level_range: None,
+        }
+    }
 }
 
 impl SamplerOptions {
@@ -284,7 +301,7 @@ impl SamplerOptions {
     ///     .with_filter(FilterMode::Linear)
     ///     .with_mip_filter(FilterMode::Linear)
     ///     .with_max_anisotropy(8);
-    /// # let _ = options;
+    /// assert_eq!(options.max_anisotropy, 8);
     /// ```
     ///
     /// # Platform support
@@ -294,7 +311,7 @@ impl SamplerOptions {
     /// because slang-rhi does not report whether the device offers it.
     #[must_use]
     pub fn with_max_anisotropy(mut self, max_anisotropy: u32) -> Self {
-        self.max_anisotropy = Some(max_anisotropy);
+        self.max_anisotropy = max_anisotropy;
         self
     }
 
@@ -317,10 +334,9 @@ impl SamplerOptions {
     ///
     /// # Platform support
     ///
-    /// With the feature `rhi` on Vulkan, a `min` above 1000 gives an invalid
-    /// sampler, because slang-rhi limits only the largest level to 1000.
-    /// [`Sampler::new`] does not refuse such a range. No texture has so many
-    /// mip levels, so keep `min` at 1000 or below.
+    /// With the feature `rhi`, [`Sampler::new`] returns an error of kind
+    /// [`ErrorKind::InvalidArgument`] when `min` is above 1000, which is more mip
+    /// levels than any texture has. The feature `wgpu` has no such limit.
     #[must_use]
     pub fn with_level_range(mut self, min: f32, max: f32) -> Self {
         self.level_range = Some([min.to_bits(), max.to_bits()]);
@@ -346,7 +362,7 @@ impl SamplerOptions {
     /// let options = SamplerOptions::default()
     ///     .with_filter(FilterMode::Linear)
     ///     .with_compare(CompareFunction::LessEqual);
-    /// # let _ = options;
+    /// assert_eq!(options.compare, Some(CompareFunction::LessEqual));
     /// ```
     ///
     /// # Platform support
@@ -366,17 +382,13 @@ impl SamplerOptions {
         self.level_range.map(|range| range.map(f32::from_bits))
     }
 
-    pub(crate) fn compare(&self) -> Option<CompareFunction> {
-        self.compare
-    }
-
     /// Returns the largest anisotropy, and fails with
     /// [`ErrorKind::InvalidArgument`] when a value is outside its bounds.
     fn check(&self) -> Result<u16> {
         let invalid = |detail: String| {
             Err(Error::new(ErrorKind::InvalidArgument, CREATE).with_detail(detail))
         };
-        let given = self.max_anisotropy.unwrap_or(1);
+        let given = self.max_anisotropy;
         let Some(anisotropy) = u16::try_from(given)
             .ok()
             .filter(|anisotropy| (1..=MAX_ANISOTROPY).contains(anisotropy))

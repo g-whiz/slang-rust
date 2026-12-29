@@ -50,7 +50,7 @@ pub(super) fn check_timestamps(device: &Device) {
 /// Writes a timestamp before and after a dispatch, and checks that they have a
 /// result only after the submission and are in order.
 fn check_order_around_a_dispatch(device: &Device) {
-    assert!(device.info().timestamp_frequency() > 0);
+    assert_ne!(device.info().timestamp_frequency(), None);
     let pipeline = pipeline_entry(device, "double", DOUBLE, "computeMain");
     let values = float_buffer(device, &[1.0, 2.0, 3.0, 4.0]);
     let queue = queue(device);
@@ -123,7 +123,7 @@ fn check_two_costs(device: &Device) {
     let heavy = elapsed.pop().expect("the pool has more than one slot");
     let light = elapsed.into_iter().min().expect("a cheap pass ran");
     eprintln!(
-        "one iteration takes {light} ticks and ten million take {heavy} of {} in a second",
+        "one iteration takes {light} ticks and ten million take {heavy} of {:?} in a second",
         device.info().timestamp_frequency()
     );
     assert!(heavy > light, "{ticks:?}");

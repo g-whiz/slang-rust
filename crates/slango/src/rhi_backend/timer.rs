@@ -1,16 +1,17 @@
+use std::num::NonZeroU64;
+use std::time::Duration;
+
 use slang_rhi::TimestampPool;
 
 use super::batch::Batch;
 use super::error::{Call, from_rhi};
 use crate::error::{Error, ErrorKind, Result};
 
-const NANOSECONDS_PER_SECOND: u128 = 1_000_000_000;
-
 /// The two timestamps of a [`crate::GpuTimer`] with the frequency of their
-/// clock in ticks for each second.
+/// clock in ticks for each second, or `None` when the device reports none.
 pub(crate) struct GpuTimer {
     pool: TimestampPool,
-    frequency: u64,
+    frequency: Option<NonZeroU64>,
 }
 
 impl Batch {
@@ -33,14 +34,14 @@ impl Batch {
 }
 
 impl GpuTimer {
-    pub(crate) fn nanoseconds(&self, operation: &'static str) -> Result<Option<u64>> {
+    pub(crate) fn elapsed(&self, operation: &'static str) -> Result<Option<Duration>> {
         let ticks = self
             .pool
             .read()
             .map_err(|error| from_rhi(operation, Call::Other, error))?;
         ticks
             .map(|ticks| {
-                nanoseconds(&ticks, self.frequency)
+                elapsed(&ticks, self.frequency)
                     .map_err(|detail| Error::new(ErrorKind::Backend, operation).with_detail(detail))
             })
             .transpose()
@@ -49,7 +50,7 @@ impl GpuTimer {
 
 /// Returns the time between the two timestamps `ticks` of a clock with
 /// `frequency` ticks for each second, or the reason why there is none.
-fn nanoseconds(ticks: &[u64], frequency: u64) -> std::result::Result<u64, String> {
+fn elapsed(ticks: &[u64], frequency: Option<NonZeroU64>) -> std::result::Result<Duration, String> {
     let &[start, end] = ticks else {
         return Err(format!(
             "slang-rhi returned {} timestamps in place of 2",
@@ -59,13 +60,12 @@ fn nanoseconds(ticks: &[u64], frequency: u64) -> std::result::Result<u64, String
     let elapsed = end.checked_sub(start).ok_or_else(|| {
         format!("the timestamp {end} at the end is below the timestamp {start} at the start")
     })?;
-    (u128::from(elapsed) * NANOSECONDS_PER_SECOND)
-        .checked_div(u128::from(frequency))
-        .ok_or_else(|| "the device reports no frequency for its timestamps".to_owned())?
-        .try_into()
-        .map_err(|_error| {
-            format!("{elapsed} ticks at {frequency} ticks for each second do not fit in 64 bits of nanoseconds")
-        })
+    let frequency =
+        frequency.ok_or_else(|| "the device reports no frequency for its timestamps".to_owned())?;
+    let nanoseconds = u128::from(elapsed) * Duration::from_secs(1).as_nanos();
+    Ok(Duration::from_nanos_u128(
+        nanoseconds / u128::from(frequency.get()),
+    ))
 }
 
 #[cfg(test)]

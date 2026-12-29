@@ -486,7 +486,7 @@ fn a_submission_fails_when_an_update_adds_a_micromap_after_the_recording() -> sl
     let error = batch
         .submit()
         .expect_err("the pipeline of the recorded trace lacks the flag");
-    assert_eq!(error.kind(), ErrorKind::Backend, "{error}");
+    assert_eq!(error.kind(), ErrorKind::InvalidArgument, "{error}");
     let source = error.source().expect("the error of slang-rhi").to_string();
     assert!(
         source.contains(

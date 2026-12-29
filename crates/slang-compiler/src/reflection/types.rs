@@ -795,9 +795,9 @@ impl<'a> Type<'a> {
     ///
     /// [`Type::first_type_argument`] returns the `T`. Only the declared type of
     /// a variable, which [`Variable::ty`](super::Variable::ty) returns, tells a
-    /// handle from other values, because Slang lays a handle out as the numbers
-    /// that [`Type::represents_descriptor_handle`] describes. A structure of the
-    /// shader with the name `DescriptorHandle` is no handle.
+    /// handle from other values, because Slang lays a handle out as a `uint2` or a
+    /// `uint64_t`. A structure of the shader with the name `DescriptorHandle` is no
+    /// handle.
     ///
     /// # Examples
     ///
@@ -858,6 +858,7 @@ impl<'a> Type<'a> {
     /// Panics when it is called while another call of this crate into Slang
     /// is in progress on the same thread, because Slang is not reentrant. Only
     /// code that Slang calls back during such a call can do that.
+    #[doc(hidden)]
     #[must_use]
     pub fn represents_descriptor_handle(self) -> bool {
         let is = |scalar| self.scalar_type().ok() == Some(scalar);

@@ -251,7 +251,10 @@ impl LinkSession {
     ///   refuse the corrected text as another text of the module, which has the
     ///   kind [`ErrorKind::InvalidArgument`].
     pub fn load(&self, path: impl AsRef<Path>) -> Result<LinkModule> {
-        let path = path.as_ref();
+        self.load_file(path.as_ref())
+    }
+
+    fn load_file(&self, path: &Path) -> Result<LinkModule> {
         let file = SourceFile::read(path, &[])?;
         let source = file.source();
         let key = path.canonicalize().unwrap_or_else(|_| path.to_owned());
@@ -305,7 +308,10 @@ impl LinkSession {
     /// and one of kind [`ErrorKind::InvalidArgument`] when the name contains a
     /// NUL byte.
     pub fn load_as(&self, name: &str, path: impl AsRef<Path>) -> Result<LinkModule> {
-        let path = path.as_ref();
+        self.load_file_as(name, path.as_ref())
+    }
+
+    fn load_file_as(&self, name: &str, path: &Path) -> Result<LinkModule> {
         let file = SourceFile::read(path, &[])?;
         let source = file.source();
         self.load_text(name, &self.new_path(path), source.text)

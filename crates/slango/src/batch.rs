@@ -281,46 +281,40 @@ impl Batch {
     ///
     /// # Errors
     ///
-    /// Returns an [`Error`] of kind [`ErrorKind::Backend`], and submits
+    /// Returns an [`Error`] of kind [`ErrorKind::InvalidArgument`], and submits
     /// nothing, in these cases:
     ///
-    /// - slang-rhi failed earlier while a command of the batch was recorded.
     /// - A [`Blas`](crate::Blas) that a recorded command reads through a
     ///   [`Tlas`](crate::Tlas) was updated since the command was recorded.
     /// - A [`Tlas`](crate::Tlas) that a recorded trace reads was updated since
     ///   the trace was recorded, and now holds geometry whose flag of
     ///   [`RayTracingPipelineFlags`](crate::RayTracingPipelineFlags) the
     ///   pipeline lacks.
+    /// - A trace reaches resources through handles, and an earlier command
+    ///   attached a table with spheres, linear swept spheres, or an opacity
+    ///   micromap whose flag the pipeline of the trace lacks.
+    ///   [`Trace::record`](crate::Trace::record) accepts such a trace, because
+    ///   it checks only the tables of the trace itself. Set the flag, or record
+    ///   the trace in another batch.
+    /// - A buffer of handles was written after a command that reads them was
+    ///   recorded, and now holds a handle of a table that neither this command
+    ///   nor an earlier one of the batch attached, or one of an entry that
+    ///   joined its table after the recording.
     ///
-    /// The kind is the same when slang-rhi reports an error while it submits
-    /// the batch.
+    /// When any command of the batch reaches resources through handles, every
+    /// dispatch, draw, and trace counts as one that reads each
+    /// [`Tlas`](crate::Tlas) in its own tables and in those of the earlier
+    /// commands of the batch.
     ///
-    /// On Direct3D 12 and on a device of the type
+    /// The kind is [`ErrorKind::Backend`], and nothing is submitted, when
+    /// slang-rhi failed earlier while a command of the batch was recorded.
+    ///
+    /// The kind is also [`ErrorKind::Backend`] when slang-rhi reports an error
+    /// while it submits the batch. On Direct3D 12 and on a device of the type
     /// `DeviceType::Cuda`, the GPU can then have run a part of the batch or all
     /// of it, so the contents of every buffer and texture that the batch writes
     /// are unspecified. This was read in the source of slang-rhi and not
     /// observed.
-    ///
-    /// When any command of the batch reaches resources through handles, the
-    /// kind is [`ErrorKind::InvalidArgument`] whenever slang-rhi refuses what
-    /// the batch holds. That includes a [`Blas`](crate::Blas) or a
-    /// [`Tlas`](crate::Tlas) that was updated since the recording, as described
-    /// above. Every dispatch, draw, and trace counts as one that reads each
-    /// [`Tlas`](crate::Tlas) in its own tables and in those of the earlier
-    /// commands of the batch.
-    ///
-    /// This call can also refuse a trace that
-    /// [`Trace::record`](crate::Trace::record) accepted, because `record`
-    /// checks only the tables of the trace itself. That happens when the trace
-    /// reaches resources through handles, and an earlier command attached a
-    /// table with spheres, linear swept spheres, or an opacity micromap whose
-    /// flag the pipeline of the trace lacks. Set the flag, or record the trace
-    /// in another batch.
-    ///
-    /// The refusals also include a write of a buffer of handles after a command
-    /// that reads them was recorded, when it gives the buffer a handle of a
-    /// table that neither this command nor an earlier one of the batch
-    /// attached, or one of an entry that joined its table after the recording.
     pub fn submit(self) -> Result<Submission> {
         Ok(Submission {
             inner: self.inner.submit()?,

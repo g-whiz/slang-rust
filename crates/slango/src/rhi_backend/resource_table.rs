@@ -16,7 +16,7 @@ pub(crate) struct ResourceTable {
 }
 
 fn refused(error: slang_rhi::Error) -> Error {
-    from_rhi(ADD, Call::Handles, error)
+    from_rhi(ADD, Call::CheckedByRhi, error)
 }
 
 impl ResourceTable {

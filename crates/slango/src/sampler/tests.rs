@@ -7,8 +7,9 @@ fn default_options_read_the_nearest_pixel_and_clamp_to_the_edges() {
     assert_eq!(options.filter, FilterMode::Nearest);
     assert_eq!(options.address_mode, AddressMode::ClampToEdge);
     assert_eq!(options.mip_filter, FilterMode::Nearest);
+    assert_eq!(options.max_anisotropy, 1);
     assert_eq!(options.level_range(), None);
-    assert_eq!(options.compare(), None);
+    assert_eq!(options.compare, None);
     assert_eq!(options.check().expect("the default options are valid"), 1);
 }
 
@@ -26,7 +27,7 @@ fn options_at_their_bounds_are_accepted_and_kept() {
         .with_compare(CompareFunction::GreaterEqual);
     assert_eq!(options.check().expect("the options are valid"), 16);
     assert_eq!(options.level_range(), Some([0.0, 0.0]));
-    assert_eq!(options.compare(), Some(CompareFunction::GreaterEqual));
+    assert_eq!(options.compare, Some(CompareFunction::GreaterEqual));
     let nearest = SamplerOptions::default();
     for options in [
         nearest.clone().with_max_anisotropy(1),

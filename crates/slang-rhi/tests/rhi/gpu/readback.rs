@@ -64,11 +64,10 @@ fn doubling(
 /// Returns the four values of `readback`, or `None` when the device has not
 /// finished their submission.
 fn values_of(readback: &Readback) -> Option<Vec<f32>> {
-    let mut out = [0; 16];
     readback
-        .read(&mut out)
+        .read()
         .expect("slang-rhi reads the read-back")
-        .then(|| floats(&out))
+        .map(|bytes| floats(&bytes))
 }
 
 fn is_ready(readback: &Readback) -> bool {
@@ -131,8 +130,13 @@ fn check_range(device: &Device) {
         .submit([encoder.finish().expect("the encoder finishes")])
         .expect("the queue receives the work");
     queue.wait_on_host().expect("the queue finishes the work");
-    let mut out = vec![0; 8];
-    assert!(readback.read(&mut out).expect("slang-rhi reads the bytes"));
+    assert_eq!(readback.size(), 8);
+    let mut out = vec![0; readback.size()];
+    assert!(
+        readback
+            .read_into(&mut out)
+            .expect("slang-rhi reads the bytes")
+    );
     assert_eq!(out, bytes(&[2.0, 3.0]));
 }
 
@@ -218,7 +222,7 @@ fn a_read_back_of_an_unsuitable_buffer_or_range_and_an_output_of_another_length_
     queue.wait_on_host().expect("the queue finishes the work");
     for len in [0, 15, 17] {
         let error = readback
-            .read(&mut vec![0; len])
+            .read_into(&mut vec![0; len])
             .expect_err("the length is refused");
         assert_eq!(error.kind(), ErrorKind::InvalidArgument, "{error}");
         assert_eq!(error.operation(), Operation::ReadReadback);

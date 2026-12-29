@@ -29,13 +29,18 @@ fn each_format_maps_to_the_format_of_its_texel_size() {
 }
 
 #[test]
-fn each_use_of_a_format_maps_to_the_use_of_the_same_name() {
+fn each_use_of_a_format_maps_to_the_use_with_its_name_in_slango() {
     let all = slang_rhi::FormatSupport::all();
     assert_eq!(to_support(all), FormatSupport::all());
     for (name, flag) in all.iter_names() {
+        let name = match name {
+            "SHADER_RESOURCE" => "SAMPLED",
+            "UNORDERED_ACCESS" => "STORAGE",
+            same => same,
+        };
         assert_eq!(
             to_support(flag),
-            FormatSupport::from_name(name).expect("a use of the same name")
+            FormatSupport::from_name(name).expect("a use of slango")
         );
     }
 }

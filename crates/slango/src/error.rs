@@ -291,8 +291,11 @@ pub enum ErrorKind {
     /// a texture that cannot be read or whose texels do not fit in the memory of
     /// the host, a depth texture that the feature `wgpu` reads without a
     /// `SamplerComparisonState`, a wgpu texture view that cannot serve as a
-    /// texture, or a handle that comes from no
-    /// [`ResourceTable`](crate::ResourceTable) of the call. Correct the call.
+    /// texture, a handle that comes from no
+    /// [`ResourceTable`](crate::ResourceTable) of the call, or a
+    /// [`Batch`](crate::Batch) whose acceleration structures or handles changed
+    /// after the recording, so that a command no longer fits them. Correct the
+    /// call.
     ///
     /// With the feature `rhi`, the source error is the error of slang-rhi when
     /// slang-rhi found the mistake, such as a handle of a missing table inside
@@ -304,6 +307,12 @@ pub enum ErrorKind {
     /// buffer, a texture, or a sampler, read a buffer or a texture, or
     /// submitted a dispatch, a draw, or a trace of rays. The source error is
     /// the error of that library.
+    ///
+    /// With the feature `rhi`, this kind also reports that the tables of a
+    /// device are full, when a method of
+    /// [`ResourceTable`](crate::ResourceTable) adds an entry above
+    /// [`BindlessLimits`](crate::BindlessLimits). Raise the limit, or drop
+    /// tables that are no longer needed.
     ///
     /// Some validation errors come from input that no check of this crate
     /// rejects. Report any other validation error as a defect of this crate.

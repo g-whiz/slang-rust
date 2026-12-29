@@ -39,13 +39,13 @@ impl Sampler {
         if let Some([min, max]) = options.level_range() {
             desc = desc.with_level_range(min, max);
         }
-        if let Some(compare) = options.compare() {
+        if let Some(compare) = options.compare {
             desc = desc.with_comparison(compare_to_rhi(compare));
         }
         let inner = device
             .rhi_device()
             .create_sampler(&desc)
-            .map_err(|error| from_rhi(CREATE, Call::Other, error))?;
+            .map_err(|error| from_rhi(CREATE, Call::CheckedByRhi, error))?;
         Ok(Self { inner })
     }
 

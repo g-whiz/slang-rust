@@ -524,7 +524,11 @@ void query()
         ErrorKind::InvalidArgument,
         "is stale",
     );
-    assert_refused(batch.submit(), ErrorKind::Backend, "cannot submit a batch");
+    assert_refused(
+        batch.submit(),
+        ErrorKind::InvalidArgument,
+        "cannot submit a batch",
+    );
     assert_eq!(hits.read()?, [0]);
     tlas.update(&[Instance::new(&blas)])?;
     let mut batch = device.batch()?;

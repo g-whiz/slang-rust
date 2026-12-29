@@ -511,6 +511,10 @@
 //! change in a minor release. [Versions](#versions) states the exception of the
 //! release `1.1.0` for descriptor handles.
 //!
+//! A minor or patch release may refuse input that an earlier release accepted
+//! when that input let a program reach memory it must not reach, or gave wrong
+//! results without an error.
+//!
 //! The generated items follow the Slang file. A change of the file can change
 //! them, whatever the version of this crate.
 //!
@@ -642,6 +646,16 @@
 //! `RWByteAddressBuffer` when the kernel does not use that member. The release
 //! `1.0.0` refused it.
 //!
+//! The macro also generates code for these files, which the release `1.0.0`
+//! refused:
+//!
+//! - A file with a generic entry point. The entry point itself gets no item, as
+//!   [Limits](#limits) describes.
+//! - A file whose kernels take textures of other shapes than a `Texture2D`, such
+//!   as a `Texture2DArray`, a `Texture3D`, or a `TextureCube`. With the feature
+//!   `rhi` of `slango`, a kernel can also take a texture that it writes, such as
+//!   an `RWTexture2D`.
+//!
 //! The release `1.0.0` of this crate took a `DescriptorHandle` in a Slang file
 //! for a `uint2`. The macro now gives a handle its own type, which changes the
 //! generated items of such a file, as [Descriptor handles](#descriptor-handles)
@@ -649,9 +663,10 @@
 //!
 //! - A handle among the parameters of a kernel had a field `[u32; 2]`. When the
 //!   kernel reads a resource through any handle, the field now has a handle
-//!   type of `slango`, such as `slango::TextureHandle`, and the arguments have
-//!   the field `resources`. Give both the table and its handles. Any other
-//!   kernel has no field for the handle, so remove it from the struct
+//!   type of `slango`, such as
+//!   [`slango::TextureHandle`](../slango/type.TextureHandle.html), and the
+//!   arguments have the field `resources`. Give both the table and its handles.
+//!   Any other kernel has no field for the handle, so remove it from the struct
 //!   expression.
 //! - The macro refuses a kernel that has the field `resources` for the table and
 //!   also a parameter of that name, because both would become one field. Rename
@@ -814,7 +829,8 @@ const EXPECTED_PATH: &str =
 ///     kernel instead. Rename the kernel to get both.
 ///   - `ShaderRayTracingPipeline`, whose method `trace` traces rays from a ray
 ///     generation entry point, whose method `record` adds such a trace to a
-///     `slango::Batch`, and whose method `pipeline` returns the
+///     [`slango::Batch`](../slango/struct.Batch.html), and whose method
+///     `pipeline` returns the
 ///     [`slango::RayTracingPipeline`](../slango/struct.RayTracingPipeline.html).
 ///   - `RayTracingArgs`, the arguments of a trace, with one public field for
 ///     each global parameter of the file, by the rules of the arguments of a

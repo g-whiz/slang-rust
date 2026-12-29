@@ -84,11 +84,13 @@ impl CommandEncoder {
     /// let readback = encoder.read_back(&buffer, 8, 8)?;
     /// queue.submit([encoder.finish()?])?;
     ///
-    /// let mut output = [0; 8];
-    /// while !readback.read(&mut output)? {
+    /// let bytes = loop {
+    ///     if let Some(bytes) = readback.read()? {
+    ///         break bytes;
+    ///     }
     ///     println!("the device is still busy");
-    /// }
-    /// assert_eq!(output, [1; 8]);
+    /// };
+    /// assert_eq!(bytes, [1; 8]);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     ///
@@ -137,15 +139,26 @@ impl CommandEncoder {
 }
 
 impl Readback {
-    /// Copies the bytes of the read-back into `out` and returns `true`, or
-    /// returns `false` and leaves `out` unchanged when the device has not
+    /// Returns the number of bytes of the read-back.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`Readback::read_into`].
+    #[must_use]
+    pub fn size(&self) -> usize {
+        self.copy.size
+    }
+
+    /// Returns the bytes of the read-back, or `None` when the device has not
     /// finished the submission of the copy.
     ///
     /// The call never waits for the device, and it can be repeated after it
-    /// returned `true`. It returns `false` forever when the command buffer of
+    /// returned the bytes. It returns `None` forever when the command buffer of
     /// the copy was dropped without a submission, and it can do so when the
-    /// submission failed. A loop that waits for `true` needs an end of its own
-    /// when either can happen.
+    /// submission failed. A loop that waits for the bytes needs an end of its
+    /// own when either can happen.
+    ///
+    /// To reuse memory for several read-backs, call [`Readback::read_into`].
     ///
     /// # Examples
     ///
@@ -153,10 +166,56 @@ impl Readback {
     ///
     /// # Errors
     ///
+    /// Returns the error that slang-rhi reports for the state of the submission
+    /// or for the mapping of the memory.
+    ///
+    /// # Platform support
+    ///
+    /// The limits of [`Readback::read_into`] on Vulkan and on Direct3D 12 apply
+    /// here too.
+    pub fn read(&self) -> Result<Option<Vec<u8>>> {
+        // SAFETY: the device is live while `self` lives, and the copy was
+        // recorded with an encoder of it.
+        unsafe { self.copy.read(self.device.as_non_null()) }
+    }
+
+    /// Copies the bytes of the read-back into `out` and returns `true`, or
+    /// returns `false` and leaves `out` unchanged when the device has not
+    /// finished the submission of the copy.
+    ///
+    /// Use it in place of [`Readback::read`] to fill memory that the program
+    /// already has. It returns `false` in the cases in which [`Readback::read`]
+    /// returns `None`.
+    ///
+    /// # Examples
+    ///
+    /// This function reads one read-back after another into the same memory. It
+    /// is compiled but not run:
+    ///
+    /// ```no_run
+    /// use slang_rhi::{Readback, Result};
+    ///
+    /// fn sum(readbacks: &[Readback]) -> Result<Option<u64>> {
+    ///     let mut bytes = Vec::new();
+    ///     let mut sum = 0;
+    ///     for readback in readbacks {
+    ///         bytes.resize(readback.size(), 0);
+    ///         if !readback.read_into(&mut bytes)? {
+    ///             return Ok(None);
+    ///         }
+    ///         sum += bytes.iter().map(|byte| u64::from(*byte)).sum::<u64>();
+    ///     }
+    ///     Ok(Some(sum))
+    /// }
+    /// # let _ = sum;
+    /// ```
+    ///
+    /// # Errors
+    ///
     /// Returns an error of kind
     /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument),
     /// before any call into slang-rhi, when the length of `out` differs from
-    /// the size of the read-back, and the error that slang-rhi reports for
+    /// [`Readback::size`], and the error that slang-rhi reports for
     /// the state of the submission or for the mapping of the memory.
     ///
     /// # Platform support
@@ -173,36 +232,35 @@ impl Readback {
     /// [`CommandQueue::submit_with`](crate::CommandQueue::submit_with), and
     /// call [`Fence::current_value`](crate::Fence::current_value) after the
     /// read. That call returns an error once the device is removed.
-    pub fn read(&self, out: &mut [u8]) -> Result<bool> {
+    pub fn read_into(&self, out: &mut [u8]) -> Result<bool> {
         // SAFETY: the device is live while `self` lives, and the copy was
         // recorded with an encoder of it.
-        unsafe { self.copy.read(self.device.as_non_null(), out) }
+        unsafe { self.copy.read_into(self.device.as_non_null(), out) }
     }
 
     /// Returns whether the device has finished the submission of the copy,
-    /// after which [`Readback::read`] copies the bytes.
+    /// after which [`Readback::read`] returns the bytes.
     ///
     /// The call never waits for the device, and it needs no memory for the
-    /// bytes, so a program can allocate that memory once the copy is there. It
-    /// returns `false` forever when the command buffer of the copy was dropped
-    /// without a submission, and it can do so when the submission failed.
+    /// bytes. It returns `false` forever when the command buffer of the copy was
+    /// dropped without a submission, and it can do so when the submission failed.
     ///
     /// # Examples
     ///
-    /// This function allocates the output only for a finished copy. It is
+    /// This function counts the read-backs that a program can read now. It is
     /// compiled but not run:
     ///
     /// ```no_run
     /// use slang_rhi::{Readback, Result};
     ///
-    /// fn try_read(readback: &Readback, size: usize) -> Result<Option<Vec<u8>>> {
-    ///     if !readback.is_ready()? {
-    ///         return Ok(None);
+    /// fn count_ready(readbacks: &[Readback]) -> Result<usize> {
+    ///     let mut count = 0;
+    ///     for readback in readbacks {
+    ///         count += usize::from(readback.is_ready()?);
     ///     }
-    ///     let mut output = vec![0; size];
-    ///     Ok(readback.read(&mut output)?.then_some(output))
+    ///     Ok(count)
     /// }
-    /// # let _ = try_read;
+    /// # let _ = count_ready;
     /// ```
     ///
     /// # Errors
@@ -301,6 +359,22 @@ impl HostCopy {
         unsafe { is_resolved(self.written.as_non_null(), 1, Operation::ReadReadback) }
     }
 
+    /// Returns the bytes when the device has finished the submission of the
+    /// copy, and allocates no memory for them before.
+    ///
+    /// # Safety
+    ///
+    /// As for [`HostCopy::read_into`].
+    unsafe fn read(&self, device: NonNull<IDevice>) -> Result<Option<Vec<u8>>> {
+        if !self.is_ready()? {
+            return Ok(None);
+        }
+        let mut bytes = vec![0; self.size];
+        // SAFETY: the caller guarantees the conditions on `device`.
+        let ready = unsafe { self.read_into(device, &mut bytes) }?;
+        Ok(ready.then_some(bytes))
+    }
+
     /// Copies the bytes into `out` when the device has finished the submission
     /// of the copy, and returns whether it has.
     ///
@@ -308,7 +382,7 @@ impl HostCopy {
     ///
     /// `device` points to the live device of the encoder that recorded the
     /// copy. Breaking this is undefined behaviour.
-    unsafe fn read(&self, device: NonNull<IDevice>, out: &mut [u8]) -> Result<bool> {
+    unsafe fn read_into(&self, device: NonNull<IDevice>, out: &mut [u8]) -> Result<bool> {
         let operation = Operation::ReadReadback;
         if out.len() != self.size {
             return Err(Error::invalid(
@@ -486,7 +560,7 @@ mod tests {
     }
 
     #[test]
-    fn read_maps_the_memory_only_once_the_timestamp_is_resolved_and_can_repeat() {
+    fn read_into_maps_the_memory_only_once_the_timestamp_is_resolved_and_can_repeat() {
         let log = Log::new();
         let device = FakeDevice::create(&log, "device");
         FakeDevice::set_mapped(device, &[1, 2, 3, 4]);
@@ -496,7 +570,7 @@ mod tests {
         for state in [QueryResultState::Reset, QueryResultState::Pending] {
             FakeQueryPool::set_state(pool, state);
             // SAFETY: the fake device recorded the copy and is live.
-            assert!(!unsafe { copy.read(device, &mut out) }.expect("the state is read"));
+            assert!(!unsafe { copy.read_into(device, &mut out) }.expect("the state is read"));
         }
         assert_eq!(out, [9; 4]);
         assert_eq!(mappings(&log), []);
@@ -504,12 +578,59 @@ mod tests {
         for _ in 0..2 {
             out = [9; 4];
             // SAFETY: as above.
-            assert!(unsafe { copy.read(device, &mut out) }.expect("the bytes are read"));
+            assert!(unsafe { copy.read_into(device, &mut out) }.expect("the bytes are read"));
             assert_eq!(out, [1, 2, 3, 4]);
         }
         let map = Event::call("device", "mapBuffer");
         let unmap = Event::call("device", "unmapBuffer");
         assert_eq!(mappings(&log), [map.clone(), unmap.clone(), map, unmap]);
+        drop(copy);
+        // SAFETY: the test owns the reference of `create` and releases it once.
+        unsafe { FakeDevice::release_raw(device) };
+    }
+
+    #[test]
+    fn read_returns_the_bytes_once_the_timestamp_is_resolved_and_maps_nothing_before() {
+        let log = Log::new();
+        let device = FakeDevice::create(&log, "device");
+        FakeDevice::set_mapped(device, &[1, 2, 3, 4]);
+        let copy = record(&log, device);
+        let pool = copy.written.as_non_null();
+        for state in [QueryResultState::Reset, QueryResultState::Pending] {
+            FakeQueryPool::set_state(pool, state);
+            // SAFETY: the fake device recorded the copy and is live.
+            let bytes = unsafe { copy.read(device) }.expect("the state is read");
+            assert_eq!(bytes, None);
+        }
+        assert_eq!(mappings(&log), []);
+        FakeQueryPool::set_state(pool, QueryResultState::Resolved);
+        // SAFETY: as above.
+        let bytes = unsafe { copy.read(device) }.expect("the bytes are read");
+        assert_eq!(bytes, Some(vec![1, 2, 3, 4]));
+        drop(copy);
+        // SAFETY: the test owns the reference of `create` and releases it once.
+        unsafe { FakeDevice::release_raw(device) };
+    }
+
+    #[test]
+    fn a_failed_query_of_the_state_and_a_failed_map_are_errors_of_read() {
+        let log = Log::new();
+        let device = FakeDevice::create(&log, "device");
+        let copy = record(&log, device);
+        let pool = copy.written.as_non_null();
+        FakeQueryPool::set_state(pool, QueryResultState::Resolved);
+        FakeDevice::answer_maps_with_failure(device);
+        // SAFETY: the fake device recorded the copy and is live.
+        let map = unsafe { copy.read(device) }.expect_err("the map fails");
+        let maps = mappings(&log);
+        FakeQueryPool::answer_states_with_failure(pool);
+        // SAFETY: as above.
+        let query = unsafe { copy.read(device) }.expect_err("the query fails");
+        for error in [map, query] {
+            assert_eq!(error.kind(), ErrorKind::Failed);
+            assert_eq!(error.operation(), Operation::ReadReadback);
+        }
+        assert_eq!(mappings(&log), maps, "a failed query maps nothing");
         drop(copy);
         // SAFETY: the test owns the reference of `create` and releases it once.
         unsafe { FakeDevice::release_raw(device) };
@@ -541,7 +662,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_query_of_the_state_is_an_error_of_is_ready_and_of_read() {
+    fn a_failed_query_of_the_state_is_an_error_of_is_ready_and_of_read_into() {
         let log = Log::new();
         let device = FakeDevice::create(&log, "device");
         let copy = record(&log, device);
@@ -550,7 +671,7 @@ mod tests {
         for result in [
             copy.is_ready(),
             // SAFETY: the fake device recorded the copy and is live.
-            unsafe { copy.read(device, &mut out) },
+            unsafe { copy.read_into(device, &mut out) },
         ] {
             let error = result.expect_err("the query fails");
             assert_eq!(error.kind(), ErrorKind::Failed);
@@ -572,7 +693,8 @@ mod tests {
         let before = log.events().len();
         for len in [0, 3, 5] {
             // SAFETY: the fake device recorded the copy and is live.
-            let error = unsafe { copy.read(device, &mut vec![0; len]) }.expect_err("wrong length");
+            let error =
+                unsafe { copy.read_into(device, &mut vec![0; len]) }.expect_err("wrong length");
             assert_eq!(error.kind(), ErrorKind::InvalidArgument);
             assert_eq!(error.operation(), Operation::ReadReadback);
         }
@@ -591,11 +713,11 @@ mod tests {
         let mut out = [9; 4];
         FakeDevice::answer_maps_with_null(device);
         // SAFETY: the fake device recorded the copy and is live.
-        let error = unsafe { copy.read(device, &mut out) }.expect_err("no memory");
+        let error = unsafe { copy.read_into(device, &mut out) }.expect_err("no memory");
         assert_eq!(error.kind(), ErrorKind::Failed);
         FakeDevice::answer_maps_with_failure(device);
         // SAFETY: as above.
-        let error = unsafe { copy.read(device, &mut out) }.expect_err("the map fails");
+        let error = unsafe { copy.read_into(device, &mut out) }.expect_err("the map fails");
         assert_eq!(error.kind(), ErrorKind::Failed);
         assert_eq!(error.operation(), Operation::ReadReadback);
         assert_eq!(out, [9; 4]);
@@ -618,7 +740,7 @@ mod tests {
         FakeQueryPool::set_state(copy.written.as_non_null(), QueryResultState::Resolved);
         FakeDevice::answer_unmaps_with_failure(device);
         // SAFETY: the fake device recorded the copy and is live.
-        let error = unsafe { copy.read(device, &mut [0; 4]) }.expect_err("the unmap fails");
+        let error = unsafe { copy.read_into(device, &mut [0; 4]) }.expect_err("the unmap fails");
         assert_eq!(error.kind(), ErrorKind::Failed);
         assert_eq!(error.operation(), Operation::ReadReadback);
         drop(copy);

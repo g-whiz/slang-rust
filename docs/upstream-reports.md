@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Living document |
-| Date | 2026-12-28 |
+| Date | 2026-12-29 |
 | Applies to | Every defect of an upstream project that this repository records and that should be reported to that project, and every request to an upstream project that the owner decided to make |
 
 ## 1. Introduction
@@ -94,8 +94,9 @@ Each identifier is a record that Section 2 names for the entry's upstream projec
 | NKB-4 | wgpu, `gfx-rs/wgpu` | The HLSL writer of naga, and before naga 31 its MSL writer, fails on a loop whose `continuing` block uses the result of an atomic operation of the body | Fix proposed in the draft pull request <https://github.com/gfx-rs/wgpu/pull/11561> (Section 9.3). Its cause is that of NKB-6, and the same fix covers both. The draft of a separate report is in Section 7, not posted |
 | NKB-5 | wgpu, `gfx-rs/wgpu` | naga writes the strong compare-exchange of SPIR-V as `atomic_compare_exchange_weak_explicit` in Metal code, which can fail spuriously | Draft written in Section 8, not posted. The defect was read in the source and not observed |
 | NKB-6 | wgpu, `gfx-rs/wgpu` | The HLSL writer of naga, and before naga 31 its MSL writer, computes a wrong value for a loop whose `continuing` block stores a value that depends on something else that the loop changes | Fix proposed in the draft pull request <https://github.com/gfx-rs/wgpu/pull/11561> (Section 9.3). The draft of a comment is in Section 9.2, not posted. It belongs to issue <https://github.com/gfx-rs/wgpu/issues/4558>, which describes the fault and which pull request 10459 fixed for MSL only |
-| NKB-7 | wgpu, `gfx-rs/wgpu` | The SPIR-V reader of naga panics for a texel load from a 2D array texture with constant coordinates | Draft not written. The defect is reproduced with naga 30.0.2, and its cause was read in the source. A report needs the SPIR-V of the input and a run with the latest naga |
+| NKB-7 | wgpu, `gfx-rs/wgpu` | The SPIR-V reader of naga panics for a texel load from a 2D array texture when the module has no vector of two components with the scalar kind of the coordinate | Draft not written. The defect is reproduced with naga 30.0.2, and its cause was read in the source. A report needs the SPIR-V of the input and a run with the latest naga |
 | NKB-8 | wgpu, `gfx-rs/wgpu` | naga rejects Slang's SPIR-V of `GetDimensions` on a 2D array texture with "Index 2 is out of bounds for expression" | Owner to decide. The fault may lie in naga or in the SPIR-V of Slang, so the SPIR-V has to be checked with `spirv-val` before a report. Draft not written |
+| NKB-9 | wgpu, `gfx-rs/wgpu` | naga rejects Slang's SPIR-V of a subscript of a sampled texture, such as `t[id.xy]`, with `MissingImageLevelSelector` | Owner to decide. The fault may lie in naga or in the SPIR-V of Slang, so the SPIR-V has to be checked with `spirv-val` before a report. Draft not written |
 | RKB-1 | slang-rhi, `shader-slang/slang-rhi` | The range check of `readBuffer` can overflow, so a range past the end of a buffer passes it | Draft not written. The defect was read in the source and is not reproduced yet |
 | RKB-2 | slang-rhi, `shader-slang/slang-rhi` | On D3D12, a kernel with two constant buffers and a global uniform reads the values of the wrong constant buffer without an error, and the creation of other programs with a `ConstantBuffer` and a global uniform, or of their pipelines, fails | Reported, <https://github.com/shader-slang/slang-rhi/issues/289>. The issue is open, and its reporter saw only the error of the pipeline, not the wrong values |
 | RKB-3 | slang-rhi, `shader-slang/slang-rhi` | An exhausted GPU descriptor heap on D3D12 leaves an empty chunk in the arena of a command buffer, whose reset then aborts the process in an assertion | Draft not written. The defect was read in the source and is not reproduced yet |

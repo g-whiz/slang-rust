@@ -167,7 +167,7 @@ fn a_kernel_writes_floating_point_textures_with_and_without_a_declared_format() 
                 .format_support(format)
                 .expect("slang-rhi reports the support");
             assert!(
-                support.contains(FormatSupport::STORAGE),
+                support.contains(FormatSupport::UNORDERED_ACCESS),
                 "{format:?} {support:?}"
             );
             let attribute =
@@ -956,7 +956,7 @@ fn textures_of_each_shape_that_break_a_rule_are_refused() {
         !device
             .format_support(srgb)
             .expect("slang-rhi reports the support")
-            .contains(FormatSupport::STORAGE)
+            .contains(FormatSupport::UNORDERED_ACCESS)
     );
     assert_refused(
         device.create_texture(&TextureDesc::new([4, 4], srgb, WRITTEN), None),
@@ -1936,7 +1936,7 @@ void main(uint3 thread : SV_DispatchThreadID)
         let support = device
             .format_support(format)
             .expect("slang-rhi reports the support");
-        if !support.contains(FormatSupport::STORAGE) {
+        if !support.contains(FormatSupport::UNORDERED_ACCESS) {
             let _ignored = writeln!(
                 std::io::stderr(),
                 "slang-rhi skips the format {format:?}, which a shader cannot write on {}",

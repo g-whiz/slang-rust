@@ -40,6 +40,36 @@ fn mipped(device: &Device) -> slango::Result<Texture> {
 }
 
 #[test]
+fn a_call_refuses_a_handle_of_a_texture_of_another_shape() -> slango::Result<()> {
+    let name = "a_call_refuses_a_handle_of_a_texture_of_another_shape";
+    let Some(device) = bindless_device(name) else {
+        return Ok(());
+    };
+    let module = load(&device, FIRST_TEXEL);
+    let kernel = module.kernel("first")?;
+    let output = Buffer::<[f32; 4]>::zeroed(&device, 1)?;
+    let mut table = ResourceTable::new(&device)?;
+    let format = TextureFormat::Rgba8Unorm;
+    for (options, shape) in [
+        (TextureOptions::new_2d_array([4, 4], 2, format), "D2Array"),
+        (TextureOptions::new_cube(4, format), "Cube"),
+    ] {
+        let handle = table.add_texture(&Texture::new(&device, &options)?)?;
+        assert_refused(
+            kernel
+                .call()
+                .resources(&table)
+                .handle("image", handle)
+                .bind("output", &output)
+                .dispatch([1, 1, 1]),
+            INVALID,
+            &["`image`", "of the shape D2, ", shape],
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn an_entry_of_one_mip_level_is_that_level() -> slango::Result<()> {
     let name = "an_entry_of_one_mip_level_is_that_level";
     let Some(device) = bindless_device(name) else {

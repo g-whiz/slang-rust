@@ -165,8 +165,8 @@ pub(crate) struct SamplerKind {
     pub(crate) compares: bool,
 }
 
-/// The largest level of detail of a sampler without a chosen range, which no
-/// texture reaches.
+/// The largest level of detail of a sampler without a chosen range, and the
+/// upper bound of the smallest one, which no texture reaches.
 const MAX_LEVEL: f32 = 1000.0;
 
 /// The largest anisotropy that both graphics APIs offer.
@@ -295,6 +295,7 @@ impl SamplerDesc {
     /// to `max`, in mip levels from the first one that the binding covers.
     ///
     /// The default range is from 0 to 1000, which clamps nothing.
+    /// [`Device::create_sampler`] refuses a `min` above 1000.
     ///
     /// # Examples
     ///
@@ -306,13 +307,6 @@ impl SamplerDesc {
     /// let desc = SamplerDesc::new().with_level_range(1.0, 1.0);
     /// # let _ = desc;
     /// ```
-    ///
-    /// # Platform support
-    ///
-    /// On Vulkan, a `min` above 1000 gives an invalid sampler, because
-    /// slang-rhi limits only the largest level to 1000.
-    /// [`Device::create_sampler`] does not refuse such a range. No texture has
-    /// so many mip levels, so keep `min` at 1000 or below.
     #[must_use]
     pub fn with_level_range(self, min: f32, max: f32) -> Self {
         Self {
@@ -376,6 +370,12 @@ impl SamplerDesc {
                 format!(
                     "the levels of detail from {min} to {max} are not a finite range from 0 up"
                 ),
+            ));
+        }
+        if min > MAX_LEVEL {
+            return Err(Error::invalid(
+                operation,
+                format!("the smallest level of detail {min} must be at most {MAX_LEVEL}"),
             ));
         }
         if self.comparison.is_some() && device_type == DeviceType::Cuda {
@@ -507,9 +507,9 @@ impl Device {
     /// [`DeviceType::Cuda`]. Returns an error of kind
     /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument),
     /// before any call into slang-rhi, when the anisotropy is outside the range
-    /// from 1 to 16, or when a level of detail is negative or not finite or the
-    /// smallest one is larger than the largest one. Returns the error that
-    /// slang-rhi reports for the creation.
+    /// from 1 to 16, when a level of detail is negative or not finite, or when
+    /// the smallest one is above 1000 or larger than the largest one. Returns
+    /// the error that slang-rhi reports for the creation.
     ///
     /// # Platform support
     ///
@@ -543,7 +543,9 @@ impl Device {
 
 #[cfg(test)]
 mod tests {
-    use super::{ComparisonFunc, SamplerDesc, TextureAddressingMode, TextureFilteringMode};
+    use super::{
+        ComparisonFunc, MAX_LEVEL, SamplerDesc, TextureAddressingMode, TextureFilteringMode,
+    };
     use crate::ErrorKind;
     use crate::device::DeviceType;
     use crate::error::Operation;
@@ -650,6 +652,7 @@ mod tests {
             (compares, DeviceType::Vulkan),
             (anisotropic(desc, 16), DeviceType::Vulkan),
             (desc.with_level_range(0.0, 0.0), DeviceType::Vulkan),
+            (desc.with_level_range(MAX_LEVEL, 2000.0), DeviceType::Vulkan),
         ] {
             desc.check(device_type).expect("offered");
         }
@@ -665,6 +668,15 @@ mod tests {
             let error = desc.check(DeviceType::Vulkan).expect_err("refused");
             assert_eq!(error.kind(), ErrorKind::InvalidArgument, "{desc:?}");
             assert_eq!(error.operation(), Operation::CreateSampler);
+        }
+        let above = desc.with_level_range(MAX_LEVEL.next_up(), 2000.0);
+        for device_type in [DeviceType::Vulkan, DeviceType::D3d12, DeviceType::Cuda] {
+            let error = above.check(device_type).expect_err("refused");
+            assert_eq!(error.kind(), ErrorKind::InvalidArgument, "{device_type:?}");
+            assert!(
+                error.to_string().contains("must be at most 1000"),
+                "{error}"
+            );
         }
         let error = compares.check(DeviceType::Cuda).expect_err("refused");
         assert_eq!(error.kind(), ErrorKind::Unsupported);

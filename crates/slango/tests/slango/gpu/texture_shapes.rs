@@ -405,6 +405,29 @@ fn each_layer_of_an_array_and_each_kind_of_number_is_loaded() -> slango::Result<
     Ok(())
 }
 
+#[test]
+fn a_kernel_loads_each_texel_of_an_array_at_its_thread_index() -> slango::Result<()> {
+    let device = device();
+    let texels: Vec<[u16; 4]> = (0..12).map(hdr).collect();
+    let options = TextureOptions::new_2d_array([2, 2], 3, HDR);
+    let image = Texture::from_data(&device, &options, &texels)?;
+    let source = r#"
+        Texture2DArray<float4> image;
+        RWStructuredBuffer<float4> output;
+
+        [shader("compute")]
+        [numthreads(2, 2, 3)]
+        void main(uint3 id : SV_DispatchThreadID)
+        {
+            output[id.z * 4 + id.y * 2 + id.x] = image.Load(int4(int2(id.xy), id.z, 0));
+        }
+    "#;
+    let read = outputs(&device, source, 12, &[("image", &image)], &[])?;
+    let expected: Vec<[f32; 4]> = (0..12).map(read_as).collect();
+    assert_eq!(read, expected);
+    Ok(())
+}
+
 /// Returns the two texels along an axis of `from` texels between which the centre
 /// of the texel `at` of `to` texels lies, each with its weight in a linear filter
 /// that clamps to the edges.
@@ -977,6 +1000,21 @@ fn invalid_data_levels_layers_and_options_are_refused() -> slango::Result<()> {
     anisotropic?;
     #[cfg(feature = "rhi")]
     refusal(anisotropic, ErrorKind::Unsupported, &["anisotropy"]);
+    let distant = Sampler::new(
+        &device,
+        &SamplerOptions::default().with_level_range(1000.5, 2000.0),
+    );
+    #[cfg(feature = "wgpu")]
+    distant?;
+    #[cfg(feature = "rhi")]
+    {
+        let error = distant.expect_err("the sampler is refused");
+        assert_eq!(error.kind(), invalid, "{error}");
+        let source = std::error::Error::source(&error)
+            .expect("slang-rhi refuses it")
+            .to_string();
+        assert!(source.contains("1000.5 must be at most 1000"), "{source}");
+    }
     Ok(())
 }
 

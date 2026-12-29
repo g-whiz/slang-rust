@@ -268,7 +268,10 @@ pub(super) fn to_rhi(format: TextureFormat) -> Format {
 /// Returns what slango offers of `support`.
 fn to_support(support: slang_rhi::FormatSupport) -> FormatSupport {
     [
-        (slang_rhi::FormatSupport::SAMPLED, FormatSupport::SAMPLED),
+        (
+            slang_rhi::FormatSupport::SHADER_RESOURCE,
+            FormatSupport::SAMPLED,
+        ),
         (
             slang_rhi::FormatSupport::LINEAR_FILTER,
             FormatSupport::LINEAR_FILTER,
@@ -282,7 +285,10 @@ fn to_support(support: slang_rhi::FormatSupport) -> FormatSupport {
             slang_rhi::FormatSupport::DEPTH_STENCIL,
             FormatSupport::DEPTH_STENCIL,
         ),
-        (slang_rhi::FormatSupport::STORAGE, FormatSupport::STORAGE),
+        (
+            slang_rhi::FormatSupport::UNORDERED_ACCESS,
+            FormatSupport::STORAGE,
+        ),
     ]
     .into_iter()
     .filter(|(theirs, _)| support.contains(*theirs))

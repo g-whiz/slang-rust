@@ -457,6 +457,8 @@
 //!
 //! # Changes from 0.2.0-alpha.1
 //!
+//! This section describes the release `1.0.0`.
+//!
 //! The bindings follow a newer slang-rhi than those of the published release
 //! `0.2.0-alpha.1`. Check code that uses the bindings for these changes:
 //!

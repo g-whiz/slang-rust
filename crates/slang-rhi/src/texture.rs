@@ -588,14 +588,20 @@ fn check_support(
         && usage.contains(TextureUsage::DEPTH_STENCIL)
         && !support.contains(FormatSupport::DEPTH_STENCIL)
     {
-        return Err(Error::unsupported(
+        return Err(Error::invalid(
             Operation::CreateTexture,
             format!("the device does not support the format {format:?} as a depth target"),
         ));
     }
     let missing = [
-        (TextureUsage::SHADER_RESOURCE, FormatSupport::SAMPLED),
-        (TextureUsage::UNORDERED_ACCESS, FormatSupport::STORAGE),
+        (
+            TextureUsage::SHADER_RESOURCE,
+            FormatSupport::SHADER_RESOURCE,
+        ),
+        (
+            TextureUsage::UNORDERED_ACCESS,
+            FormatSupport::UNORDERED_ACCESS,
+        ),
         (TextureUsage::RENDER_TARGET, FormatSupport::RENDER_TARGET),
     ]
     .into_iter()
@@ -962,8 +968,8 @@ impl Device {
     /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported), before the
     /// call that creates the texture, on a device of the type
     /// [`DeviceType::Cpu`], or when the device does not support a use of the
-    /// texture for its format, as [`Device::format_support`] tells. Returns an
-    /// error of kind
+    /// texture other than [`TextureUsage::DEPTH_STENCIL`] for its format, as
+    /// [`Device::format_support`] tells. Returns an error of kind
     /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument),
     /// before the call that creates the texture, when one of these holds:
     ///
@@ -984,6 +990,8 @@ impl Device {
     ///   mip level.
     /// - A texture of a colour format has the use
     ///   [`TextureUsage::DEPTH_STENCIL`].
+    /// - A Vulkan device does not support the depth format as a depth target,
+    ///   as [`Device::format_support`] tells.
     /// - A texture with the use [`TextureUsage::RENDER_TARGET`] has a format of
     ///   integers or another shape than [`TextureDimension::D2`] and
     ///   [`TextureDimension::D2Array`].
@@ -1492,12 +1500,12 @@ mod tests {
         for (usage, support, name) in [
             (
                 TextureUsage::SHADER_RESOURCE,
-                FormatSupport::SAMPLED,
+                FormatSupport::SHADER_RESOURCE,
                 "SHADER_RESOURCE",
             ),
             (
                 TextureUsage::UNORDERED_ACCESS,
-                FormatSupport::STORAGE,
+                FormatSupport::UNORDERED_ACCESS,
                 "UNORDERED_ACCESS",
             ),
             (
@@ -1535,10 +1543,9 @@ mod tests {
         check_support(vulkan, format, usage, FormatSupport::DEPTH_STENCIL).expect("supported");
         check_support(DeviceType::D3d12, format, usage, FormatSupport::empty())
             .expect("every device of Direct3D 12 supports it");
-        let error = check_support(vulkan, format, usage, FormatSupport::SAMPLED)
+        let error = check_support(vulkan, format, usage, FormatSupport::SHADER_RESOURCE)
             .expect_err("no depth target");
-        assert_eq!(error.kind(), ErrorKind::Unsupported);
-        assert_eq!(error.operation(), Operation::CreateTexture);
+        assert_invalid(&error, Operation::CreateTexture);
         let error = check_support(
             vulkan,
             format,

@@ -328,7 +328,7 @@ The last two rows were observed in the development container, on the NVIDIA adap
 
 `Cargo.lock` has wgpu 30.0.2 and naga 30.0.2. Between naga 30.0.1 and 30.0.2, the only change in the source is one `cfg` for the feature `glsl-in`. The defects below are therefore the same in both, and a line number given for one version holds for the other. On 2026-12-24 in the development container, for the inputs of NKB-1 to NKB-6, both versions wrote byte for byte the same HLSL, MSL, WGSL, and SPIR-V and gave the same messages.
 
-Eight limits of the validated path are defects or look like them: NKB-1 apparently in naga, NKB-2 and NKB-8 in naga or in the SPIR-V of Slang, and NKB-3 to NKB-7 in naga. NKB-6 is the most serious, because it gives a wrong value without an error for common loops. The backend `rhi` runs the constructs of NKB-1, NKB-2, NKB-4, and NKB-6, and so does the backend `wgpu` when Slang generates the SPIR-V through its GLSL route, which `CompilerOptions::emit_spirv_directly(Toggle::Off)` selects. The limits have identifiers, because `docs/upstream-reports.md` cites them:
+Nine limits of the validated path are defects or look like them: NKB-1 apparently in naga, NKB-2, NKB-8, and NKB-9 in naga or in the SPIR-V of Slang, and NKB-3 to NKB-7 in naga. NKB-6 is the most serious, because it gives a wrong value without an error for common loops. The backend `rhi` runs the constructs of NKB-1, NKB-2, NKB-4, and NKB-6, and so does the backend `wgpu` when Slang generates the SPIR-V through its GLSL route, which `CompilerOptions::emit_spirv_directly(Toggle::Off)` selects. The limits have identifiers, because `docs/upstream-reports.md` cites them:
 
 - NKB-1. A kernel with a `continue` in a `for` loop loads and never finishes, so the next read of a buffer blocks forever. The smallest known input is the function `f` below, called as `r[0] = f(x[0]);` from a kernel.
 
@@ -450,7 +450,7 @@ Eight limits of the validated path are defects or look like them: NKB-1 apparent
 
   `slango` documents the defect and does not guard against it, by the owner's decision of Section 4.12. The fix belongs in naga.
 
-- NKB-7. naga 30.0.2 panics while the module loads when a kernel reads a texel of a `Texture2DArray` at constant coordinates. The text is "Required coordinate type should have been set up by `parse_type_image`!" (`src/front/spv/image.rs`, line 93). The smallest known input is this kernel, observed on lavapipe on 2026-12-25:
+- NKB-7. naga 30.0.2 panics while the module loads when a kernel reads a texel of a `Texture2DArray` and the module has no vector type of two components with the scalar kind of the coordinate. The text is "Required coordinate type should have been set up by `parse_type_image`!" (`src/front/spv/image.rs`, line 93). The smallest known input is this kernel, observed on lavapipe on 2026-12-25:
 
   ```slang
   Texture2DArray<float4> t;
@@ -460,15 +460,19 @@ Eight limits of the validated path are defects or look like them: NKB-1 apparent
   void main() { o[0] = t.Load(int4(0, 0, 0, 0)); }
   ```
 
-  The subscript `t[uint3(0, 0, 0)]` and a `Texture2DArray<uint>` gave the same panic. By a reading of its source, naga looks in the module for a vector type of two components with the scalar kind of the coordinate, and panics when the module has none. The generated SPIR-V was not examined.
+  A `Texture2DArray<uint>` gave the same panic. The coordinate does not have to be constant. On lavapipe on 2026-12-29, these forms panicked as well, with the thread index `uint3 id` or a `uniform int3 pos`: `t.Load(int4(id, 0))`, `t.Load(int4(pos, 0))`, and `t.Load(int4(id.x, id.y, 0, 0))`. The subscripts `t[uint3(0, 0, 0)]` and `t[id]` did too. The condition on the module comes from a reading of the source of naga. A run confirmed it, because `t.Load(int4(id, 0))` gave the right texel in a kernel that also used an `int2` for something else. The generated SPIR-V was not examined.
 
-  To avoid the panic, build the coordinate from an `int2` value, as in `t.Load(int4(p, 0, 0))` with a `uniform int2 p`, or in `t.Load(int4(int2(id.xy), 0, 0))` with the thread index `id`. Both forms gave the right texel, and no other form of the coordinate was run.
+  To avoid the panic, build the coordinate from an `int2` value, as in `t.Load(int4(p, 0, 0))` with a `uniform int2 p`, or in `t.Load(int4(int2(id.xy), 0, 0))`. Both forms gave the right texel. A subscript does not work even then (NKB-9).
 
   `SampleLevel` of the array and `Load` of a `Texture3D` gave the right texel with constant coordinates. The backend `rhi` is not affected, because it does not use naga.
 
 - NKB-8. A kernel that calls `GetDimensions` on a `Texture2DArray` does not load. The smallest known input is `uint w, h, n; t.GetDimensions(w, h, n);` on a `Texture2DArray<float4> t`, whose results the kernel writes to a buffer. The load fails with `ErrorKind::UnsupportedShader` and the text "Index 2 is out of bounds for expression [4]", observed on lavapipe on 2026-12-25.
 
   Whether naga or the SPIR-V of Slang is at fault was not examined. A program can pass the sizes to the kernel as plain values instead, which was not run.
+
+- NKB-9. A kernel that reads a texel of a sampled texture with a subscript does not load. The smallest known input is `t[uint2(0, 0)]` on a `Texture2D<float4> t`, whose value the kernel writes to a buffer. The load fails with `ErrorKind::UnsupportedShader` and the validation error `MissingImageLevelSelector` of naga, observed on lavapipe on 2026-12-29. A subscript of a `Texture3D`, and one of a `Texture2DArray` in a module without the panic of NKB-7, failed in the same way.
+
+  Whether naga or the SPIR-V of Slang is at fault was not examined. `Load` with a mip level, as in `t.Load(int3(id.xy, 0))`, gave the right texel on all three shapes.
 
 `double`, `int64_t`, and `half` load only on a device with the matching feature. naga otherwise names the missing capability, such as `Using 'f64' values requires the 'naga::valid::Capabilities::FLOAT64' flag`.
 
@@ -1216,7 +1220,7 @@ These are the public items of rendering:
 - `Draw`: The builder of one draw, which `RenderPipeline::draw` returns (Section 9.5).
 - `VertexElement`: The sealed trait of the element types that a vertex attribute and a buffer accept (Section 8.2).
 
-`RenderPipeline::new` takes the module, the names of the two entry points, and the options. Every options type and enumeration is non-exhaustive, as `DeviceOptions` is (Section 5.1). An options type has public fields, a `Default`, and one `with_` method for each field, apart from `TextureOptions`, which has no `Default` because a texture needs a size and a format, and the private fields of `SamplerOptions` (SLO-97). A function takes it by reference, so that a later field of any type changes no signature. `slango` owns no window, surface, or frame loop, and depends on no windowing crate (SLO-1).
+`RenderPipeline::new` takes the module, the names of the two entry points, and the options. Every options type and enumeration is non-exhaustive, as `DeviceOptions` is (Section 5.1). An options type has public fields, a `Default`, and one `with_` method for each field, apart from `TextureOptions`, which has no `Default` because a texture needs a size and a format, and the private field of `SamplerOptions` (SLO-97). A function takes it by reference, so that a later field of any type changes no signature. `slango` owns no window, surface, or frame loop, and depends on no windowing crate (SLO-1).
 
 A caller that renders to a window configures the surface with wgpu and wraps the view of each frame's surface texture as a `Texture` through `slango::wgpu_30::texture_from_view` (Section 8.1). It then draws into it and presents the frame itself.
 
@@ -1309,7 +1313,7 @@ The rule follows API-9 of the coding standard, whose third case covers the hidde
 | `CooperativeVectorMatrixLayout` | `src/cooperative.rs` | Enumeration | Yes |
 | `RenderPipelineOptions` | `src/render.rs` | Options struct with public fields | Yes |
 | `Blend`, `CullMode` | `src/render.rs` | Enumerations | Yes |
-| `SamplerOptions` | `src/sampler.rs` | Options struct with public fields, and from M20 also private ones | Yes |
+| `SamplerOptions` | `src/sampler.rs` | Options struct with public fields, and from M20 also a private one | Yes |
 | `FilterMode`, `AddressMode`, and from M20 `CompareFunction` | `src/sampler.rs` | Enumerations | Yes |
 | `TextureFormat`, `ColourFormat`, `DepthFormat` | `src/texture.rs` | Enumerations | Yes |
 | `TextureShape`, from M20 | `src/texture/options.rs` | Enumeration | Yes |
@@ -1636,7 +1640,7 @@ impl<T: BufferElement> Readback<T> {
 }
 
 impl GpuTimer {
-    pub fn nanoseconds(&self) -> Result<Option<u64>>;
+    pub fn elapsed(&self) -> Result<Option<Duration>>;
 }
 
 impl Call<'_> {
@@ -1733,7 +1737,7 @@ let submission = batch.submit()?;
 
 if submission.wait(Duration::from_secs(1))? {
     let values = readback.try_read()?;
-    let time = timer.nanoseconds()?;
+    let time = timer.elapsed()?;
 }
 ```
 
@@ -1917,7 +1921,7 @@ The shared modules call each backend type only through these functions, which bo
 | `backend::Batch` | `new` with the device, `check_intact`, which fails after a failed recording (SLO-122), `dispatch`, `draw`, and `trace` for a recorded command, `read_back`, `start_timer` and `stop_timer`, `push_group` and `pop_group`, and `submit`, which returns the `backend::Submission` |
 | `backend::Submission` | `is_complete` and `wait` |
 | `backend::Readback` | `try_read` |
-| `backend::GpuTimer` | `nanoseconds` |
+| `backend::GpuTimer` | `elapsed` |
 | The backend module | `unsupported_storage_texture`, which returns the path of a used read-write texture on the backend `wgpu` and nothing on the backend `rhi`. The constants `SAMPLE_USAGE`, `TARGET_USAGE`, `COPY_USAGE`, and `WRITE_USAGE`, the names of the usages that the messages of a texture that cannot be sampled, drawn into, read, or written name |
 
 The plan of a call is neutral. It holds one entry for each used binding, in binding order, with the index of the binding in the snapshot and the source of its value, and the immediates. The backend `wgpu` groups the entries into one bind group for each set itself, and the backend `rhi` writes each entry by its parameter path (Section 9.6). The layout walk is shared and serves the SPIR-V of the backend `wgpu`, `precompile_file` with its second compile for the packed layouts, and the load of the backend `rhi` (Section 7.1).
@@ -1981,7 +1985,7 @@ The crate documentation states these differences, and this list is their one pla
 - Read-write textures exist on the backend `rhi` only. On the backend `wgpu`, `with_storage` and `Module::kernel` for a kernel that uses one return `ErrorKind::Unsupported`, and `RenderPipeline::new` returns `ErrorKind::UnsupportedParameter`. `generate_mip_levels` therefore serves a 3D texture on the backend `rhi` only (SLO-93, SLO-98).
 - On the backend `wgpu`, only an entry point with a `SamplerComparisonState` can read a depth texture, and a 32-bit floating-point texture binds to any other entry point only on a device that can filter it (SLO-98). The backend `rhi` has neither limit.
 - On the backend `rhi`, a texture for a read-only parameter with integer elements must have the format that the parameter declares or that Slang adds. The backend `wgpu` does not compare the two (SLO-95).
-- An anisotropy above 1 works on the backend `wgpu` only. On the backend `rhi`, `Sampler::new` returns `ErrorKind::Unsupported` for it (SLO-97).
+- An anisotropy above 1 works on the backend `wgpu` only. On the backend `rhi`, `Sampler::new` returns `ErrorKind::Unsupported` for it, and `ErrorKind::InvalidArgument` for a range of levels that starts above 1000 (SLO-97).
 - The formats that a device supports differ between the backends and the adapters. A CUDA device lacks the BGRA formats and `R11G11B10Float` (Section 11.10.1 of `docs/design/slang-rhi.md`), and `Device::format_support` reports the formats of each device.
 - On a CUDA device, the sampler of a call has no effect on the values that a shader reads, and samples of textures of integers and `Gather` have limits. Section 12 of `docs/design/slang-rhi.md` states these limits and how a shader reads a texture there.
 - Ray tracing exists on the backend `rhi` only, and there only on a device whose features of slang-rhi offer it. On the backend `wgpu`, every call of Section 6.6 returns `ErrorKind::Unsupported`, and so does `Module::kernel` for a kernel that uses an acceleration structure among its parameters. The module of such a kernel still loads with its other kernels, and the backend `rhi` runs the kernel. On the backend `rhi`, a ray tracing pipeline takes any maximum recursion unchecked, and a depth above the limit of the device is not valid use of the graphics API (SLO-53).
@@ -1995,7 +1999,7 @@ The crate documentation states these differences, and this list is their one pla
 - On the backend `wgpu` on macOS, a kernel reads wrong values, without an error, from an array in a constant buffer whose elements are smaller than 16 bytes, and from the fields after it (NKB-3 in Section 3.5). `slango` does not guard against it.
 - On the backend `wgpu`, a loop that carries the result of an atomic operation into its next round fails to load on D3D12 and panics on Metal (NKB-4 in Section 3.5). The backend `rhi` runs it. On Metal, a compare-exchange loop could also lose an addition, which was read in the source of naga and not observed (NKB-5).
 - On the backend `wgpu` on D3D12 and on Metal, a plain variable that a loop carries into its next round can get a wrong value, without an error, when its new value is computed from something else that the loop changes, such as the loop counter (NKB-6 in Section 3.5). The backend `rhi` runs such a loop correctly.
-- On the backend `wgpu`, a kernel does not load when it reads a texel of a `Texture2DArray` at constant coordinates or calls `GetDimensions` on one (NKB-7 and NKB-8 in Section 3.5).
+- On the backend `wgpu`, a kernel does not load when it reads a texel of a `Texture2DArray` and its module has no `int2`, when it calls `GetDimensions` on one, or when it reads a texel of any sampled texture with a subscript (NKB-7 to NKB-9 in Section 3.5).
 - Cooperative vectors work on the backend `rhi` on Vulkan only, on a device that offers them, and pointer parameters on that backend on every device type but D3D12. Elsewhere, the calls of Section 6.9 return `ErrorKind::Unsupported`, and so does `Module::kernel` for a kernel that needs either. Where Slang refuses the code of the module first, as for a cooperative product on D3D12 and the CPU, the load fails with `ErrorKind::Compile` instead. A cooperative vector that meets no matrix runs as plain code on D3D12, CUDA, and the CPU (Section 6.9). On D3D12, a pointer parameter counts also when the entry point declares it and does not use it, and a pipeline with a vertex, fragment, or ray tracing entry point that declares one fails with `ErrorKind::UnsupportedParameter`.
 - The layers of `slang.neural` need pointer parameters, and their backward pass fails to compile on the CPU device with `ErrorKind::Compile` (KB-11 of `docs/design/slang-compiler.md`).
 - Bindless resources exist on the backend `rhi` only, on a Vulkan or Direct3D 12 device that offers them (Section 6.11).
@@ -2093,7 +2097,7 @@ SLO-78. The crate-level documentation of `slango` MUST have a section on functio
 - On the backend `wgpu` on D3D12 and on Metal, a plain variable that a loop computes from something else that the loop changes can get a wrong value (NKB-6). The section "Choosing a backend" MUST hold this warning, because it concerns every entry point and not only functions, and the section on functions links it. The warning names the condition, the platforms, that no error appears, and the one form of the loop that was right in every test.
 - On the backend `wgpu` on D3D12 and on Metal, a kernel with a loop that keeps the result of an atomic operation for its next round does not load (NKB-4). The section links the example of `Call::gradient`, whose loop avoids it.
 - On the backend `wgpu` on Metal, an addition to a gradient could be lost without an error (NKB-5). The section says that this comes from a reading of naga and was not observed.
-- On the backend `wgpu`, the load of a module panics when a kernel reads a texel of a `Texture2DArray` at constant coordinates (NKB-7), and it fails when a kernel calls `GetDimensions` on one (NKB-8). The list of the parameters links this item, because it concerns every kernel.
+- On the backend `wgpu`, the load of a module panics or fails for some reads of a texel and for `GetDimensions` of a `Texture2DArray` (NKB-7 to NKB-9). The list of the parameters links this item, because it concerns every kernel.
 
 The documentation MUST also have a section on training a neural network, which leads from a differentiable function to a step of `Adam`. It states when a program uses `Call::gradient` instead of `backward`, and which of plain Slang, cooperative vectors, and `slang.neural` fits which case, because the documentation of each item covers only its own part.
 
@@ -3078,7 +3082,7 @@ It does not check which device the view belongs to. A call, a draw, a read, or a
 
 #### 8.1.1. Shapes and Formats for M20
 
-SLO-90. `Texture::new(device, &options)` and `Texture::from_data(device, &options, data)` MUST create the texture that a `TextureOptions` describes. They MUST fail with `ErrorKind::InvalidArgument` for an extent, a count of layers, or a count of mip levels of 0 or above what the device or the shape allows, and with `ErrorKind::Unsupported`, naming the format and the use, when the device lacks one that the options ask for. Every level of a new texture MUST have defined contents, because a shader could otherwise read old GPU memory: `Texture::new` fills every level with zeros, and `Texture::from_data` fills level 0 of every layer from `data` and every other level with zeros.
+SLO-90. `Texture::new(device, &options)` and `Texture::from_data(device, &options, data)` MUST create the texture that a `TextureOptions` describes. They MUST fail with `ErrorKind::InvalidArgument` for an extent, a count of layers, or a count of mip levels of 0 or above what the device or the shape allows, and with `ErrorKind::Unsupported`, naming the format and the use, when the device lacks one that the options ask for. The one other case is a Vulkan device of the backend `rhi` that does not support `D32Float` as a depth target. `slang-rhi` returns `InvalidArgument` there (RHI-23), which SLO-42 maps to `ErrorKind::Backend`, the kind that `1.0.0` gave. Every level of a new texture MUST have defined contents, because a shader could otherwise read old GPU memory: `Texture::new` fills every level with zeros, and `Texture::from_data` fills level 0 of every layer from `data` and every other level with zeros.
 
 `TextureOptions` is `#[non_exhaustive]` with private fields, and these functions build it:
 
@@ -3098,7 +3102,7 @@ SLO-90. `Texture::new(device, &options)` and `Texture::from_data(device, &option
 
 A depth texture is a 2D texture with one mip level and without storage, and other options with `Depth32Float` give `ErrorKind::InvalidArgument`. It can be sampled, and its depths cannot be written or read by the program.
 
-`Device::format_support(TextureFormat) -> Result<FormatSupport>` reports the uses of a format as the flags of RHI-66 of that design, on both backends. It leaves out `RENDER_TARGET` and `BLEND` for the formats of integers, because no `ColourFormat` has integers. On the backend `wgpu`, no format has `STORAGE`. `RenderPipeline::new` MUST return `ErrorKind::Unsupported` for a colour format that the device cannot draw into, or cannot blend with `Blend::Alpha`.
+`Device::format_support(TextureFormat) -> Result<FormatSupport>` reports the uses of a format as the flags of RHI-66 of that design, on both backends. It names `SAMPLED` and `STORAGE` what `slang-rhi` names `SHADER_RESOURCE` and `UNORDERED_ACCESS`. It leaves out `RENDER_TARGET` and `BLEND` for the formats of integers, because no `ColourFormat` has integers. On the backend `wgpu`, no format has `STORAGE`. `RenderPipeline::new` MUST return `ErrorKind::Unsupported` for a colour format that the device cannot draw into, or cannot blend with `Blend::Alpha`.
 
 #### 8.1.2. Data of a Texture
 
@@ -3164,7 +3168,7 @@ The setter `texture` of a `Call`, a `Draw`, a `Trace`, and a `FunctionCall` take
 
 #### 8.1.5. Sampler Settings
 
-SLO-97. `SamplerOptions` MUST offer the settings of this table, and `Sampler::new` MUST fail with `ErrorKind::InvalidArgument` for a value outside its bounds, so that both backends refuse the same options:
+SLO-97. `SamplerOptions` MUST offer the settings of this table, and `Sampler::new` MUST fail with `ErrorKind::InvalidArgument` for a value outside its bounds, so that both backends refuse the same options, apart from the two that the text after the table names:
 
 | Method | Bounds | Default |
 | --- | --- | --- |
@@ -3175,7 +3179,9 @@ SLO-97. `SamplerOptions` MUST offer the settings of this table, and `Sampler::ne
 
 On the backend `rhi`, `Sampler::new` MUST return `ErrorKind::Unsupported` for an anisotropy above 1. slang-rhi does not report whether the device supports it, so `slang-rhi` offers it through an unsafe function only (RHI-68 of `docs/design/slang-rhi.md`), and a safe call of `slango` cannot make that promise. wgpu checks the device itself.
 
-Both default ranges cover every mip level that a texture can have, so they do not differ in effect. `mip_filter` is a public field as `filter` is. The other settings are private fields, and the range is stored as the bits of its numbers, so that `SamplerOptions` stays `Eq` and `Hash`. There is no bias of the level, because slang-rhi ignores it on Vulkan (RKB-111 of `docs/design/slang-rhi.md`).
+On the backend `rhi`, `Sampler::new` also returns `ErrorKind::InvalidArgument` for a `min` above 1000, which `slang-rhi` refuses (RHI-68 of that design). `slango` has no check of its own, and the backend `wgpu` accepts such a range.
+
+Both default ranges cover every mip level that a texture can have, so they do not differ in effect. Every setting except the range is a public field, so a program can read it back. The range is a private field, stored as the bits of its numbers, so that `SamplerOptions` stays `Eq` and `Hash`. There is no bias of the level, because slang-rhi ignores it on Vulkan (RKB-111 of `docs/design/slang-rhi.md`).
 
 #### 8.1.6. Textures of M20 on the Backend `wgpu`
 
@@ -3233,7 +3239,7 @@ On the backend `rhi`, a `Texture` is a texture of `slang-rhi` with its default v
 | `TextureFormat::Depth32Float` | `D32Float` |
 | The usages of a colour texture | `SHADER_RESOURCE`, `COPY_SOURCE`, and `COPY_DESTINATION`, with `RENDER_TARGET` by the rule after this table |
 | `with_storage` | `UNORDERED_ACCESS` |
-| The usages of a depth texture | `DEPTH_STENCIL`, and `SHADER_RESOURCE` when `format_support` reports `SAMPLED` |
+| The usages of a depth texture | `DEPTH_STENCIL`, and `SHADER_RESOURCE` when `format_support` of `slang-rhi` reports that use |
 | `FilterMode::Nearest`, `Linear` | `Point` or `Linear`, for `filter` in minification and magnification and for `mip_filter` in the mip filter |
 | `AddressMode::ClampToEdge`, `Repeat`, `MirrorRepeat` | `ClampToEdge`, `Wrap`, or `MirrorRepeat` on every axis |
 | `with_level_range`, `with_compare` | `with_level_range`, `with_comparison` |
@@ -3516,7 +3522,7 @@ Only the check of `slang-rhi` finds a missing flag in these cases, so `Batch::su
 - An update after `Trace::record` makes a `Tlas` need a flag that the pipeline lacks.
 - The code of the pipeline uses the bindless heap, and an earlier command of the batch attached a table with a `Tlas` that needs such a flag. The table stays attached (SLO-122), and `slango` checks only the tables of the trace itself.
 
-`Batch::submit` then fails with `ErrorKind::InvalidArgument` when any command of the batch reaches resources through handles (SLO-122), and with `ErrorKind::Backend` otherwise. A kernel with a ray query needs no flag.
+`Batch::submit` then fails with `ErrorKind::InvalidArgument` (SLO-122). A kernel with a ray query needs no flag.
 
 #### 8.8.4. Tests of the Geometries
 
@@ -4132,9 +4138,9 @@ For `read_back`, every error that `slang-rhi` returns counts as such a failure, 
 
 A batch that is dropped runs nothing. A batch without commands can be submitted.
 
-The check of a stale `Tlas` (SLO-50) runs when a command is recorded. When the program updates a `Blas` between the recording and the submission, `submit` fails with `ErrorKind::Backend`, because `slang-rhi` checks the structures again (RHI-36 of `docs/design/slang-rhi.md`).
+The check of a stale `Tlas` (SLO-50) runs when a command is recorded. When the program updates a `Blas` between the recording and the submission, `slang-rhi` checks the structures again and refuses the command buffer (RHI-36 of `docs/design/slang-rhi.md`).
 
-When any command of the batch reaches resources through handles, `submit` MUST return a refusal of `slang-rhi` as `ErrorKind::InvalidArgument` instead, because `slang-rhi` then also checks the handles that the buffers hold (RHI-88 of that design). It refuses the batch for the stale structure, and also when a write between the recording and the submission gives a buffer one of these handles:
+`submit` MUST return every refusal of `slang-rhi` with its kind `InvalidArgument` as `ErrorKind::InvalidArgument`, because each one reports a mistake of the caller, such as an acceleration structure that it updated after the recording. When a command of the batch reaches resources through handles, `slang-rhi` also checks the handles that the buffers hold (RHI-88 of that design). It then refuses the batch when a write between the recording and the submission gives a buffer one of these handles:
 
 - A handle of a table that neither the command that reads the buffer nor an earlier one of the batch attached.
 - A handle of an entry that joined its table after the recording.
@@ -4166,7 +4172,7 @@ Both calls report progress to the program. `slango` MUST NOT use their result as
 
 A single call signals no value, so a program that wants to follow one records it in a batch. Dropping a `Submission` neither waits nor cancels anything. After the first batch, dropping the last clone of a `Device` and of everything created from it waits until the queue has finished, because the fence does (RHI-93 of `docs/design/slang-rhi.md`), and the documentation of `Device::batch` MUST state this.
 
-SLO-125. `Batch::read_back` MUST record a copy of the whole buffer at its place in the batch, and `Readback::try_read` MUST return `None`, without a wait, until the submission has finished, and the elements after that. `try_read` MUST ask `Readback::is_ready` of `slang-rhi` before it allocates memory for the elements, because a program can call `try_read` in a loop. It works without a fence (RHI-97 of `docs/design/slang-rhi.md`), so it also works on CUDA. It can be called again and then returns the same elements. An error of `slang-rhi` MUST reach the caller as an error and never as `None`, and the same holds for `GpuTimer::nanoseconds`.
+SLO-125. `Batch::read_back` MUST record a copy of the whole buffer at its place in the batch, and `Readback::try_read` MUST return `None`, without a wait, until the submission has finished, and the elements after that. `try_read` MUST take the bytes from `Readback::read` of `slang-rhi`, which allocates memory only once the copy has arrived, because a program can call `try_read` in a loop. It works without a fence (RHI-97 of `docs/design/slang-rhi.md`), so it also works on CUDA. It can be called again and then returns the same elements. An error of `slang-rhi` MUST reach the caller as an error and never as `None`, and the same holds for `GpuTimer::elapsed`.
 
 The copy holds what the earlier commands of the batch wrote, also through an address, because the global barrier after a call that sets an address (SLO-87) orders its writes before the copy.
 
@@ -4180,7 +4186,7 @@ SLO-126. `Batch::time` MUST write one timestamp before it runs `f` and one after
 
 `f` receives the batch itself, so it can swap it for another one with `std::mem::swap`. `time` MUST then fail with `ErrorKind::InvalidArgument`, because the two timestamps would belong to different submissions.
 
-`GpuTimer::nanoseconds` MUST return `None` until the submission has finished, and then the difference of the two timestamps, converted with the frequency of the device in 128-bit arithmetic, so that no product overflows. It MUST fail with `ErrorKind::Backend` when the second timestamp is below the first, as after a wrap of the clock (Section 3 of `docs/design/slang-rhi.md`), when the frequency is 0, or when the result does not fit in a `u64`, or else it would panic or return a wrong time.
+`GpuTimer::elapsed` MUST return `None` until the submission has finished, and then the difference of the two timestamps as a `Duration`, converted with the frequency of the device in 128-bit arithmetic, so that no product overflows. It MUST fail with `ErrorKind::Backend` when the second timestamp is below the first, as after a wrap of the clock (Section 3 of `docs/design/slang-rhi.md`), or when the device reports no frequency, or else it would panic or return a wrong time.
 
 The time runs from the end of the commands before the range to the end of the last command in it. Commands that no barrier separates from the range can overlap it, so the time of a small range is an estimate.
 
@@ -4317,7 +4323,7 @@ SLO-42. `ErrorKind` MUST have the kind `Unsupported` for a call that the backend
 | `Compile` | The creation of a shader program or a pipeline | `Compile`, with the messages of Slang in `Error::diagnostics` |
 | `Slang` | Any call | `Compile` |
 | `Unsupported` | Any call | `Unsupported` |
-| `InvalidArgument` | The bind or the submission of a call whose code uses the bindless heap, the submission of a batch that holds such a call, the recording of a dispatch, a draw, or a trace after a command of the same batch that attached a table (SLO-122), the two calls that write handles into a buffer (RHI-83), and the methods that add an entry to a table (RHI-82) | `InvalidArgument`, because the handles or the resources that the caller gave do not fit (SLO-114) |
+| `InvalidArgument` | The bind or the submission of a call whose code uses the bindless heap, the submission of a batch, the recording of a dispatch, a draw, or a trace after a command of the same batch that attached a table (SLO-122), the two calls that write handles into a buffer (RHI-83), the methods that add an entry to a table (RHI-82), and `Sampler::new` (RHI-68) | `InvalidArgument`, because the handles, the resources, or the options that the caller gave do not fit (SLO-97, SLO-114, and SLO-122) |
 | `InvalidArgument`, `OutOfMemory`, `Failed`, and `Unrecognized` | Any call that no row above names for the kind | `Backend` |
 
 A code generation that fails for the target of the device is the failure of Slang to compile that `Compile` already names on the backend `wgpu`, so a shader with an error gets one kind on both backends. Apart from the data that the data types of the table check, `slango` checks every argument before it calls `slang-rhi`, so any other `InvalidArgument` of `slang-rhi` reports a condition of valid use that only `slang-rhi` checks, such as a texture both sampled and drawn into (Section 9.7), and it is `Backend` as wgpu's validation errors are, except where a row of the table maps it to `InvalidArgument`.
@@ -4775,7 +4781,7 @@ The `ffi` tests of the module `function::generate` compile the generated text, o
 
 The tests for PTX, host-callable code, and DXIL print a line and return when Slang finds no downstream compiler for the target. In a build with `vendored`, the test for host-callable code does not skip, because that build needs a C++ compiler anyway.
 
-No test covers NKB-1 to NKB-8, KB-9, KB-18 to KB-20, or a loop that passes its `[MaxIters]` bound. The last is behaviour of Slang, and the others are defects of other projects (Hard Rule 14 of `AGENTS.md`).
+No test covers NKB-1 to NKB-9, KB-9, KB-18 to KB-20, or a loop that passes its `[MaxIters]` bound. The last is behaviour of Slang, and the others are defects of other projects (Hard Rule 14 of `AGENTS.md`).
 
 The integration tests of `compute-kernel` run on every backend that Sections 13.3 and 13.7 name for it.
 
@@ -5091,7 +5097,7 @@ These cases concern textures. Each runs with direct and with indirect commands, 
 
 The tests of the CUDA and CPU devices cover their columns in the table of SLO-129. On the backend `wgpu`, a test checks that `Device::batch` returns `Unsupported`.
 
-Unit tests cover the conversion of ticks to nanoseconds with its three failures, the check of the argument buffer against each other use, the check of its element type with a built-in type, a generated struct, a wrong size, and a `float`, and the strides of the three argument types (SLO-10).
+Unit tests cover the conversion of ticks to a `Duration` with its three failures, the check of the argument buffer against each other use, the check of its element type with a built-in type, a generated struct, a wrong size, and a `float`, and the strides of the three argument types (SLO-10).
 
 ### 13.16. Tests of Linking
 
@@ -5123,6 +5129,7 @@ The `gpu` tests sit in the module `gpu/bindless.rs` and its submodules, and cove
 - A plain `uint2` and a user's own structure with the name `DescriptorHandle`, which are not handles. The structure has a field of plain numbers, no field, or an inherited handle. With an inherited handle, it takes no handle of its type argument.
 - A table with a whole texture and each of its mip levels, in which each handle reads its own level and a level added again gives the same handle.
 - A depth texture that a shader reads through a handle.
+- The refusal of a handle of a texture of another shape than the parameter declares.
 - A draw into a mip level and a kernel that writes one, each beside a level that is an entry, and the refusal of each when its level is part of an entry.
 - These cases of the same section, once a table takes read-write textures (Section 8.9): the write of one mip level, a read and a write of levels in one dispatch, the conflict on one, and the view dropped after the submission.
 - An indirect dispatch and both indirect draws with their arguments in a read-only entry, as single commands and in a batch. The refusal of a read-write entry leaves the batch usable.
@@ -5306,7 +5313,7 @@ wgpu 30.0.2 declares `rust-version` 1.87, below the workspace's minimum supporte
 | Spheres, linear swept spheres, or an opacity micromap on a device without the feature, such as every D3D12 device, or linear swept spheres in the mode `List` or without end caps on CUDA | `Unsupported` (SLO-130, SLO-132) | Ask `Device::ray_tracing_support` first, and use the mode `Successive` with the default end caps |
 | A trace on CUDA of a `Blas` of linear swept spheres that was built with `BuildPreference::FastBuild` (RKB-141 of `docs/design/slang-rhi.md`) | Not detected. Every ray misses the structure (Section 8.8.1) | Build with `BuildPreference::FastTrace`, the default |
 | A trace of spheres, linear swept spheres, or a micromap with a pipeline without the matching flag | `InvalidArgument`, naming the flag, and the parameter unless the structure is in a table (SLO-138) | Set the flag with `RayTracingPipelineBuilder::flags`, or keep the structure in a table that the trace does not attach |
-| A `Tlas` gains such geometry after a trace of it was recorded with a pipeline without the matching flag | `InvalidArgument` or `Backend` from `Batch::submit`, which submits nothing (SLO-138) | Set the flag, or submit the batch before the update |
+| A `Tlas` gains such geometry after a trace of it was recorded with a pipeline without the matching flag | `InvalidArgument` from `Batch::submit`, which submits nothing (SLO-138) | Set the flag, or submit the batch before the update |
 | An earlier command of the batch attached a table with such geometry, and a trace whose code uses handles has a pipeline without the matching flag | `InvalidArgument` from `Batch::submit`, which submits nothing (SLO-138) | Set the flag, or record the trace in another batch |
 | A subdivision level of a micromap above the bound of the device type | `Unsupported` from `Blas::new` (SLO-133) | Use a lower level |
 | A sphere or a swept sphere that a ray reaches through a hit group without the matching built-in intersection | Not detected (SLO-137) | Match the offsets of the instances to the hit groups |
@@ -5330,7 +5337,7 @@ wgpu 30.0.2 declares `rust-version` 1.87, below the workspace's minimum supporte
 | naga or the backend rejects a render pipeline, such as for `SV_VertexID` or varyings in another order | `UnsupportedShader`, with the backend's text as the source error (Section 10) | Avoid the construct (Section 3.9), or declare the varyings in one order |
 | A draw has a wrong name, value, buffer, texture, target, or count (SLO-26) | `InvalidArgument`, naming the entry points and the parameter or target | Fix the draw |
 | A draw binds the mip level that it draws into | `Backend`, with the text of wgpu or of `slang-rhi` as the source error | Draw into another texture or another mip level |
-| A texture has a format or a use that the device lacks | `Unsupported` from the call that creates it, which names both (SLO-90) | Ask `Device::format_support` first, and choose another format |
+| A texture has a format or a use that the device lacks | `Unsupported` from the call that creates it, which names both, or `Backend` for a depth texture on the backend `rhi` (SLO-90) | Ask `Device::format_support` first, and choose another format |
 | A call binds a texture of another shape or kind than its parameter, a texture without storage to a read-write parameter, or a texture with several mip levels to one | `InvalidArgument`, naming the parameter (SLO-95) | Create the texture as the parameter needs it, or pass `Texture::level` |
 | A call binds one mip level of a texture to a read-only and to a read-write parameter, both used | `InvalidArgument`, naming both parameters (SLO-96) | Use another texture or another mip level |
 | A call uses read-only textures, and a linear sampler while none of their formats has `LINEAR_FILTER`, or a comparison sampler while none is a depth texture | `InvalidArgument`, naming the parameter of the sampler (SLO-95) | Use a sampler with the filter `Nearest` or another format, or bind a depth texture |
@@ -5338,6 +5345,7 @@ wgpu 30.0.2 declares `rust-version` 1.87, below the workspace's minimum supporte
 | On the backend `wgpu`, a call binds a depth texture, and the kernel or the render pipeline uses no `SamplerComparisonState` | `InvalidArgument`, naming the parameter (SLO-98) | Compare the depths through a `SamplerComparisonState`, or use the backend `rhi` |
 | On the backend `wgpu`, a call binds a 32-bit floating-point texture that the device cannot filter, and the kernel or the render pipeline uses no `SamplerComparisonState` | `Unsupported`, naming the parameter (SLO-98) | Use another format, or use the backend `rhi` |
 | A sampler with an anisotropy above 1 on the backend `rhi` | `Unsupported` from `Sampler::new` (SLO-97) | Use an anisotropy of 1, or the backend `wgpu` |
+| A sampler whose range of levels starts above 1000 on the backend `rhi` | `InvalidArgument` from `Sampler::new` (SLO-97) | Use a smallest level of at most 1000 |
 | A kernel uses a read-write texture on the backend `wgpu` | `Unsupported` from `Module::kernel` (SLO-98) | Use the backend `rhi`, or write into a buffer |
 | `generate_mip_levels` on a texture with several mip levels that is a cube, that is a 3D texture without storage, whose format the device cannot filter or draw into, such as one of integers, or that belongs to a CUDA device | `Unsupported` (SLO-93) | Compute the levels in the program and write them with `Texture::write_level` |
 | `Texture::level` on a texture of the shape `Cube` with several mip levels on a CUDA device | `Unsupported` (SLO-92) | Bind the whole texture, and name the level in the shader with `SampleLevel` |
@@ -5360,7 +5368,8 @@ wgpu 30.0.2 declares `rust-version` 1.87, below the workspace's minimum supporte
 | A kernel with a loop that carries the result of an atomic operation into its next round, on the backend `wgpu` on D3D12 or on Metal | `UnsupportedShader` from the load on D3D12, with the text of DXC, and a panic of naga on Metal (NKB-4 in Section 3.5) | Read the old value again in each round with `InterlockedAdd(x, 0, old)` (Section 9.15) |
 | A gradient could lack an addition on the backend `wgpu` on macOS, which was read in the source of naga and not observed (NKB-5 in Section 3.5) | Not reported | None is known on that backend |
 | A plain variable that a loop computes from something else that the loop changes, such as a sum of `a[j]` over the counter `j`, gets a wrong value on the backend `wgpu` on D3D12 or on Metal | Not reported (NKB-6 in Section 3.5) | Keep every value that the loop carries in an array element that is assigned on its own, apart from one counter that changes by a constant |
-| A kernel reads a texel of a `Texture2DArray` at constant coordinates on the backend `wgpu` | A panic of naga while the module loads (NKB-7 in Section 3.5) | Build the coordinate from an `int2` value, in one of the two forms that NKB-7 gives |
+| A kernel reads a texel of a `Texture2DArray` on the backend `wgpu`, and its module has no `int2` | A panic of naga while the module loads (NKB-7 in Section 3.5) | Build the coordinate from an `int2` value, in one of the two forms that NKB-7 gives |
+| A kernel reads a texel of a sampled texture with a subscript on the backend `wgpu` | `UnsupportedShader` from the load, or the panic of NKB-7 for a `Texture2DArray` (NKB-9 in Section 3.5) | Call `Load` with a mip level |
 | A kernel calls `GetDimensions` on a `Texture2DArray` on the backend `wgpu` | `UnsupportedShader` from the load (NKB-8 in Section 3.5) | Pass the sizes as plain values |
 | `Adam::new` gets a tensor without a gradient, one that is not contiguous, or two that share elements | `InvalidArgument`, naming the tensor as `parameters[i]` (Section 9.14) | Attach a gradient, or train the whole tensor instead of its views |
 | A cooperative matrix, or a kernel that uses one, on the backend `wgpu` or on a device without the feature | `Unsupported` from `CooperativeVectorMatrix::zeroed` and `Module::kernel`. Where Slang refuses the product first, `Compile` from the load of the whole module or from the call of a function, as on D3D12, on the CPU, and on CUDA with the matrix in a `StructuredBuffer` or an `RWStructuredBuffer` (Section 6.9) | Ask `Device::cooperative_vector_support` first, use a plain layer without it, and keep the kernel in a module of its own |
@@ -5417,9 +5426,9 @@ wgpu 30.0.2 declares `rust-version` 1.87, below the workspace's minimum supporte
 | `DeviceOptions::debug_labels` with a Vulkan loader that lacks `VK_EXT_debug_utils` | An error of `Device::new`, as Section 6.2 maps it | Leave the option off |
 | A command of a batch uses a resource in another way than a table of an earlier command of the batch | `InvalidArgument`, whether or not the later command uses handles. Every later call on the batch gives `Backend` (SLO-122) | Record the command that writes the resource first, or use another batch |
 | `slang-rhi` fails for another reason while a command is recorded | The error of that call, as SLO-42 maps it, such as `Unsupported` for a read-back that the device does not offer, and `Backend` from every later call on the batch (SLO-122) | Record the commands again in a new batch |
-| `Readback::try_read` or `GpuTimer::nanoseconds` returns `None` forever | Not reported. The batch was never submitted, or its submission failed (SLO-125) | Submit the batch, and stop waiting when `submit` fails |
+| `Readback::try_read` or `GpuTimer::elapsed` returns `None` forever | Not reported. The batch was never submitted, or its submission failed (SLO-125) | Submit the batch, and stop waiting when `submit` fails |
 | `Batch::submit` fails with an error of `slang-rhi` on D3D12 or CUDA | `Backend`, although the GPU can have run a part of the batch or all of it (Section 10.4 of `docs/design/slang-rhi.md`) | Write the buffers and textures of the batch again before repeating it |
-| On D3D12, `Readback::try_read` or `GpuTimer::nanoseconds` returns the result of a batch that never finished, because the device was removed (RKB-138 of `docs/design/slang-rhi.md`) | Not reported by either call. Read in the source and never observed | Call `Submission::is_complete` after the read. When it fails, create a new device, and repeat the work |
+| On D3D12, `Readback::try_read` or `GpuTimer::elapsed` returns the result of a batch that never finished, because the device was removed (RKB-138 of `docs/design/slang-rhi.md`) | Not reported by either call. Read in the source and never observed | Call `Submission::is_complete` after the read. When it fails, create a new device, and repeat the work |
 | An indirect command gets arguments that break the contract of `IndirectPromise::new`, such as counts over the limits of the device | Not detected, and undefined behaviour. On CUDA, the process aborts in `submit` (RHI-95 of `docs/design/slang-rhi.md`) | Clamp the counts in the shader |
 | wgpu reports a validation or out-of-memory error (Section 10), or an error while a buffer, texture, or sampler is created or read | `Backend` | Report a validation error as a defect of `slango` |
 
@@ -5649,7 +5658,7 @@ This table lists every labelled requirement of this document with a one-line sum
 | SLO-123 | 9.16 | An indirect command reads one element of an argument buffer of any element type with the layout of the arguments, which it uses in no other way except as a read-only entry of a table, and an `IndirectPromise` of the caller covers the values. |
 | SLO-124 | 9.16 | Each batch signals the next value of the one fence of its device, and `Submission` reads the current value of that fence to report progress, never as proof for soundness. |
 | SLO-125 | 9.16 | `read_back` records a copy, and `try_read` returns `None` without a wait until the submission has finished. For a buffer without elements, it returns an empty vector at once. |
-| SLO-126 | 9.16 | `time` writes a timestamp on each side of its closure, and `nanoseconds` converts the difference with checked 128-bit arithmetic. |
+| SLO-126 | 9.16 | `time` writes a timestamp on each side of its closure, and `elapsed` converts the difference with 128-bit arithmetic into a `Duration`. |
 | SLO-127 | 9.16 | `debug_group` ends its group whether its closure succeeds, fails, or panics, and refuses a name with a NUL byte, a colour value outside 0 to 1, and a closure that leaves another batch in place. On Vulkan, it has an effect only with `DeviceOptions::debug_labels`. |
 | SLO-128 | 9.16 | Every call that does not take the batch takes effect before every command of a batch that is still open. |
 | SLO-129 | 6.10 | A table states what each backend and device type offers, and `slango` returns each `Unsupported` itself. |

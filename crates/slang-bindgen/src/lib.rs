@@ -94,6 +94,10 @@
 //! the headers that the generator reads, and their form can change in a minor
 //! release.
 //!
+//! A minor or patch release may refuse input that an earlier release accepted
+//! when that input let a program reach memory it must not reach, or gave wrong
+//! results without an error.
+//!
 //! # Changes from 0.2.0-alpha.1
 //!
 //! - [`generate_slang_rhi`] takes its three directories in the struct

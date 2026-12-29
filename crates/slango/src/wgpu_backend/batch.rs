@@ -123,7 +123,7 @@ impl Readback {
 }
 
 impl GpuTimer {
-    pub(crate) fn nanoseconds(&self, _operation: &'static str) -> Result<Option<u64>> {
+    pub(crate) fn elapsed(&self, _operation: &'static str) -> Result<Option<Duration>> {
         match *self {}
     }
 }

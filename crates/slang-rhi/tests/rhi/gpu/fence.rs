@@ -205,7 +205,7 @@ fn check_drop_after_submission(device: &Device) {
     assert!(
         readback
             .expect("the read-back exists")
-            .read(&mut out)
+            .read_into(&mut out)
             .expect("slang-rhi reads the read-back"),
         "the drop returned before the submission finished"
     );

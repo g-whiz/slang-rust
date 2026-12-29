@@ -66,7 +66,7 @@ impl Buffer {
         let inner = device
             .rhi_device()
             .create_buffer_with_handles(&desc, bytes, stride, handles)
-            .map_err(|error| from_rhi(CREATE, Call::Handles, error))?;
+            .map_err(|error| from_rhi(CREATE, Call::CheckedByRhi, error))?;
         Ok(Self { inner: Some(inner) })
     }
 
@@ -125,7 +125,7 @@ impl Buffer {
         let Some(inner) = &self.inner else {
             return Ok(());
         };
-        device.submit(operation, Call::Handles, |encoder| {
+        device.submit(operation, Call::CheckedByRhi, |encoder| {
             encoder.upload_buffer_with_handles(inner, 0, bytes, stride, handles)
         })
     }

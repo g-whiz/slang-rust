@@ -391,12 +391,20 @@
 //!   with a compare-exchange loop of its own. This follows from the source of
 //!   naga, the shader translator inside wgpu, and was not observed. No way
 //!   around it is known with that feature.
-//! - With the feature `wgpu`, naga panics while a module loads when a kernel
-//!   reads a pixel of a `Texture2DArray` at constant coordinates, such as
-//!   `image.Load(int4(0, 0, 0, 0))` or `image[uint3(0, 0, 0)]`. Build the
-//!   coordinate from an `int2` value instead, as in
-//!   `image.Load(int4(p, 0, 0))` with a `uniform int2 p`, or in
-//!   `image.Load(int4(int2(id.xy), 0, 0))` with the thread index `id`.
+//! - With the feature `wgpu`, some reads of a pixel without a sampler stop the
+//!   load of a module. These forms work, in which the last number is the mip
+//!   level and `id` is the thread index, a `uint3`:
+//!   - For a `Texture2D`, `image.Load(int3(id.xy, 0))`.
+//!   - For a `Texture3D`, `image.Load(int4(id, 0))`.
+//!   - For a `Texture2DArray`, `image.Load(int4(int2(id.xy), id.z, 0))`, or
+//!     `image.Load(int4(p, 0, 0))` with a `uniform int2 p`. The first two
+//!     coordinates come from an `int2`.
+//!
+//!   A subscript, such as `image[id.xy]` or `image[id]`, fails for all three with
+//!   [`ErrorKind::UnsupportedShader`], or panics for a `Texture2DArray` as follows.
+//!   When the code of the kernel has no `int2`, naga panics while the module loads
+//!   for every other coordinate of a `Texture2DArray`, such as `int4(id, 0)` or the
+//!   constant `int4(0, 0, 0, 0)`.
 //! - With the feature `wgpu`, the load of a module fails with
 //!   [`ErrorKind::UnsupportedShader`] when a kernel calls `GetDimensions` on a
 //!   `Texture2DArray`. Pass the sizes as `uniform` values instead.
@@ -666,8 +674,8 @@
 //!     let readback = batch.read_back(image)?;
 //!     batch.submit()?;
 //!     loop {
-//!         if let (Some(pixels), Some(time)) = (readback.try_read()?, timer.nanoseconds()?) {
-//!             println!("blur took {time} ns");
+//!         if let (Some(pixels), Some(time)) = (readback.try_read()?, timer.elapsed()?) {
+//!             println!("blur took {time:?}");
 //!             return Ok(pixels);
 //!         }
 //!         work();
@@ -1125,7 +1133,8 @@ wgpu. The example `windowed-renderer` does this with winit.
 //!   [`ErrorKind::InvalidArgument`] for the depth format and with
 //!   [`ErrorKind::Unsupported`] for the other one. The backend `rhi` has no such
 //!   limit.
-//! - An anisotropy above 1 of a [`Sampler`] needs the backend `wgpu`.
+//! - An anisotropy above 1 of a [`Sampler`], and a smallest mip level above 1000,
+//!   need the backend `wgpu`.
 //! - A message about a texture that cannot be sampled, drawn into, read, or
 //!   written names the usages of the backend. A texture that the function
 //!   `wgpu_30::texture_from_view` makes can lack each of them, and a texture
@@ -1197,6 +1206,13 @@ wgpu. The example `windowed-renderer` does this with winit.
 //!   `slango-macros` and `slango-codegen` generate uses them.
 //! - The parts of the re-exported crate [`slang_compiler`] that its own
 //!   promise does not cover, such as its raw-pointer methods.
+//! - The value of `all()` and of a complement, such as `!flags`, of a flag type,
+//!   such as [`InstanceFlags`]. A minor release can add a flag, which both
+//!   values then hold.
+//!
+//! A minor or patch release may refuse input that an earlier release accepted
+//! when that input let a program reach memory it must not reach, or gave wrong
+//! results without an error.
 //!
 //! The release `1.1.0` makes an exception to the promise for a program whose
 //! shader has a `DescriptorHandle`. [Changes from 1.0.0](#changes-from-100) says
@@ -1443,10 +1459,22 @@ wgpu. The example `windowed-renderer` does this with winit.
 //! [`ErrorKind::Unsupported`]. Give the array a length that is a number or a single
 //! constant instead.
 //!
+//! These behaviours changed too:
+//!
+//! - A module whose kernel uses one of the new kinds of textures or samplers
+//!   loads, where the load failed with [`ErrorKind::UnsupportedParameter`].
+//! - A texture of the format [`TextureFormat::Depth32Float`] can be bound to a
+//!   parameter, which failed with [`ErrorKind::InvalidArgument`]. With the
+//!   feature `wgpu`, only a kernel or a render pipeline that uses a
+//!   `SamplerComparisonState` takes one.
+//! - With the feature `wgpu`, [`Device::new`] requests three more optional
+//!   features, which offer more formats, when the adapter has them.
+//!
 //! The crate gained bindless resources, with the feature `rhi` only, through
 //! [`ResourceTable`], [`Call::resources`], and [`Call::handle`], as
-//! [Bindless resources](#bindless-resources) describes. It also gained these
-//! parts for textures:
+//! [Bindless resources](#bindless-resources) describes.
+//! [`DeviceOptions::bindless_limits`] sets how many entries the tables of a
+//! device can hold. It also gained these parts for textures:
 //!
 //! - Shapes and mip levels: [`Texture::new`] and [`Texture::from_data`] take
 //!   [`TextureOptions`] with a [`TextureShape`]. [`Texture::level`] returns a
@@ -1463,13 +1491,14 @@ wgpu. The example `windowed-renderer` does this with winit.
 //! - Samplers with a filter between mip levels, a range of levels, a
 //!   comparison, and an anisotropy, through [`SamplerOptions`].
 //!
-//! It also gained these parts, which [Batches](#batches) describes:
+//! It also gained these parts, which [Batches](#batches) describes and which
+//! need the feature `rhi`:
 //!
 //! - Batches: [`Device::batch`] creates a [`Batch`], and [`Batch::submit`]
 //!   returns a [`Submission`]. [`Call::record`], [`Call::record_groups`],
 //!   [`Draw::record`], [`Draw::record_indexed`], and [`Trace::record`] add a
 //!   command to a batch.
-//! - Indirect commands, with the feature `rhi` only: `Call::record_indirect`,
+//! - Indirect commands: `Call::record_indirect`,
 //!   `Call::dispatch_indirect`, `Draw::record_indirect`,
 //!   `Draw::record_indexed_indirect`, `Draw::submit_indirect`, and
 //!   `Draw::submit_indexed_indirect` take an `IndirectPromise`. A buffer of

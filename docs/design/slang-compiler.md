@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Draft |
-| Date | 2026-12-28 |
+| Date | 2026-12-29 |
 | Applies to | `crates/slang-compiler` and the compile-and-reflect example |
 
 ## Abstract
@@ -1688,7 +1688,7 @@ Section 3.9 records what Slang does for the additions where neither the header n
 
 - `is_descriptor_handle` tells whether the type is the generic structure `DescriptorHandle` of the core module.
 - `first_type_argument` returns the first type argument of a type whose declaration sits in a generic. For a handle, it is the type of the resource.
-- `represents_descriptor_handle` tells whether the type is a `uint2` or a `uint64_t`, the types that stand for a handle in a layout. Where a layout has no declared type, such as in a `Tuple`, such a value can be a handle or plain numbers.
+- `represents_descriptor_handle` tells whether the type is a `uint2` or a `uint64_t`, the types that stand for a handle in a layout. Where a layout has no declared type, such as in a `Tuple`, such a value can be a handle or plain numbers. The method is `#[doc(hidden)]`.
 - `optional_value` returns the `T` of an `Optional<T>` of the core module.
 - `is_structured_buffer` tells whether the type is a structured buffer, read-only or read-write.
 - `structured_buffer_element` returns the type of the elements of a structured buffer.
@@ -1697,7 +1697,9 @@ A structure of the user can have either name and show no fields, so `is_descript
 
 `TypeLayout::hides_contents(self) -> Result<bool>` tells whether reflection shows a structure without fields for a type of Slang whose values can hold more, such as an address or numbers. Examples are `NativeString`, `DifferentialPair<T>`, `CoopVec<T, N>`, and `TensorView<T>`. `slang-rhi` and `slango` use the method to tell these types from an empty structure of the user.
 
-The method MUST return `true` for every structure without fields of the modules `core` and `glsl` that is not in this list, so that a type that Slang adds later counts too. A type belongs in the list only when it holds no address and has no size in the generated code, because a hidden size shifts the fields after it (KB-66):
+`hides_contents` and `represents_descriptor_handle` MUST stay `#[doc(hidden)]`, because their answers follow how the recorded Slang lays out its own types, and only `slang-rhi` and `slango` need them. The promise of ARCH-41 of the architecture design therefore does not cover them.
+
+`hides_contents` MUST return `true` for every structure without fields of the modules `core` and `glsl` that is not in this list, so that a type that Slang adds later counts too. A type belongs in the list only when it holds no address and has no size in the generated code, because a hidden size shifts the fields after it (KB-66):
 
 - `Conditional<T, false>`, which holds no value. The layout of a `Conditional<T, true>` is that of its `T`.
 - `Tuple<>`, which has no parts. The layout of any other `Tuple` has a field for each part.

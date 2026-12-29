@@ -9,12 +9,13 @@ use crate::error::{Error, ErrorKind};
 pub(super) enum Call {
     /// The creation of the device of slang-rhi.
     NewDevice,
-    /// A call that takes handles or an entry of a resource table: the
-    /// addition of an entry, the creation or the write of a buffer that holds
-    /// handles, the work of shaders that reach resources through handles, or
-    /// a command after another one of its batch that attached a table.
-    /// slang-rhi checks there what this crate does not.
-    Handles,
+    /// A call for which slang-rhi checks arguments that this crate does not:
+    /// the addition of an entry to a resource table, the creation or the write
+    /// of a buffer that holds handles, the work of shaders that reach resources
+    /// through handles, a command after another one of its batch that attached
+    /// a table, or the submission of a batch, whose resources can have changed
+    /// since the recording.
+    CheckedByRhi,
     /// The creation of a data type of slang-rhi, which checks host data of the
     /// program.
     HostData,
@@ -47,14 +48,14 @@ fn messages(error: &slang_rhi::Error) -> Diagnostics {
 /// slang-rhi or the device does not support is [`ErrorKind::Unsupported`],
 /// and every other failure is [`ErrorKind::Backend`], because the crate
 /// checks every other argument before it calls slang-rhi. The exceptions are
-/// host data that a data type of slang-rhi checks, and a call that takes
-/// handles, for which slang-rhi checks what a buffer of handles holds. Its
-/// refusal of an argument is [`ErrorKind::InvalidArgument`] there.
+/// host data that a data type of slang-rhi checks, and the calls of
+/// [`Call::CheckedByRhi`]. Its refusal of an argument is
+/// [`ErrorKind::InvalidArgument`] there.
 pub(super) fn from_rhi(operation: &'static str, call: Call, error: slang_rhi::Error) -> Error {
     let kind = match (call, error.kind()) {
         (Call::NewDevice, slang_rhi::ErrorKind::NoDevice) => ErrorKind::NoAdapter,
         (
-            Call::NewDevice | Call::Handles | Call::HostData,
+            Call::NewDevice | Call::CheckedByRhi | Call::HostData,
             slang_rhi::ErrorKind::InvalidArgument,
         ) => ErrorKind::InvalidArgument,
         (Call::NewDevice, _) => ErrorKind::DeviceRequest,

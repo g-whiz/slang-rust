@@ -862,6 +862,14 @@
 //! `slang_compiler` does not cover, such as its raw-pointer methods, are not
 //! covered here either and can change in a minor release.
 //!
+//! The promise also does not cover the value of `all()` and of a complement,
+//! such as `!flags`, of a flag type, such as [`TextureUsage`]. A minor release
+//! can add a flag, which both values then hold.
+//!
+//! A minor or patch release may refuse input that an earlier release accepted
+//! when that input let a program reach memory it must not reach, or gave wrong
+//! results without an error.
+//!
 //! The release `1.1.0` makes an exception to the promise for a program whose
 //! shader reaches a resource through a `DescriptorHandle`.
 //! [Changes from 1.0.0](#changes-from-100) says what to change in a program that
@@ -944,11 +952,21 @@
 //!
 //! # Changes from 1.0.0
 //!
-//! A program that was written for `1.0.0` needs a change when it creates a
-//! buffer with [`BufferUsage::all`], which now holds
-//! [`BufferUsage::MICROMAP_BUILD_INPUT`]. [`Device::create_buffer`] refuses
-//! that use on a device without opacity micromaps, so name each use that the
-//! buffer has instead.
+//! The changes before the list of new calls can affect a program that was written
+//! for `1.0.0`.
+//!
+//! A program needs a change when it builds its flags from `all` of one of these
+//! types, even when it then removes some of them. Name each flag instead:
+//!
+//! - [`BufferUsage::all`] now holds [`BufferUsage::MICROMAP_BUILD_INPUT`], which
+//!   [`Device::create_buffer`] refuses on a device without opacity micromaps.
+//! - [`TextureUsage::all`] now holds [`TextureUsage::UNORDERED_ACCESS`], which
+//!   [`Device::create_texture`] refuses for a format or a device that does not
+//!   support it.
+//! - [`AccelerationStructureInstanceFlags::all`] now holds
+//!   [`AccelerationStructureInstanceFlags::FORCE_OPACITY_MICROMAP_2_STATE`],
+//!   which [`Device::create_instance_buffer`] refuses on a device without
+//!   opacity micromaps.
 //!
 //! On a CPU or CUDA device, the creation of a pipeline fails with
 //! [`ErrorKind::Unsupported`] when a parameter holds, or leads to memory that
@@ -1015,9 +1033,17 @@
 //!   take. A shader writes a texture with the new usage
 //!   [`TextureUsage::UNORDERED_ACCESS`]. [CUDA and CPU
 //!   devices](#cuda-and-cpu-devices) states the limits on CUDA.
+//!   [`DeviceInfo::max_texture_dimension_3d`],
+//!   [`DeviceInfo::max_texture_dimension_cube`], and
+//!   [`DeviceInfo::max_texture_layers`] give the limits of the device.
+//! - Render passes: [`RenderPassDesc::with_colour_target_view`] adds a colour
+//!   target that is a [`TextureView`].
 //! - Samplers: [`SamplerDesc::with_comparison`] compares with a
-//!   [`ComparisonFunc`], and [`SamplerDesc::with_level_range`] limits the mip
-//!   levels.
+//!   [`ComparisonFunc`], [`SamplerDesc::with_level_range`] limits the mip
+//!   levels, and [`SamplerDesc::with_max_anisotropy`] sets the anisotropy.
+//! - Resource tables: [`DeviceDesc::with_bindless_limits`] sets the
+//!   [`BindlessLimits`], the number of entries that the tables of a device can
+//!   hold.
 //! - Fences: [`Device::create_fence`] creates a [`Fence`] from a
 //!   [`FenceDesc`], and [`CommandQueue::submit_with`] submits with the fences
 //!   of a [`SubmitDesc`].
@@ -1032,8 +1058,9 @@
 //!   [`TimestampPool`], [`CommandEncoder::write_timestamp`] writes into it,
 //!   and [`DeviceInfo::timestamp_frequency`] gives the ticks in one second.
 //! - Read-backs: [`CommandEncoder::read_back`] returns a [`Readback`].
-//!   [`Readback::is_ready`] says whether the copy has arrived, and
-//!   [`Readback::read`] copies its bytes.
+//!   [`Readback::is_ready`] says whether the copy has arrived,
+//!   [`Readback::read`] returns its bytes, [`Readback::read_into`] copies them
+//!   into memory of the program, and [`Readback::size`] gives their number.
 //! - Debug groups: [`CommandEncoder::push_debug_group`],
 //!   [`CommandEncoder::pop_debug_group`], and
 //!   [`CommandEncoder::insert_debug_marker`] name parts of a command buffer,
@@ -1043,7 +1070,9 @@
 //!   and [`RayTracingPipelineDesc::with_flags`] and
 //!   [`HitGroupDesc::with_built_in_intersection`] let a pipeline trace them, as
 //!   [Spheres, linear swept spheres, and opacity micromaps](#spheres-linear-swept-spheres-and-opacity-micromaps)
-//!   describes.
+//!   describes. The flag
+//!   [`AccelerationStructureInstanceFlags::FORCE_OPACITY_MICROMAP_2_STATE`]
+//!   makes each unknown state of a micromap count as opaque or transparent.
 //!
 //! [`Operation`] gained a variant for each new call that reports errors of
 //! its own:

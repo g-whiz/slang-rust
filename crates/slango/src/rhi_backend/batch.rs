@@ -22,9 +22,6 @@ pub(crate) struct Batch {
     /// Whether slang-rhi failed while a command was recorded, so that the
     /// encoder can hold a part of it.
     failed: bool,
-    /// Whether the shaders of a recorded command reach resources through
-    /// handles, which slang-rhi checks again at the submission.
-    uses_heap: bool,
     /// Whether a recorded command attached a resource table, which stays
     /// attached.
     tables: EarlierTables,
@@ -40,7 +37,6 @@ impl Batch {
             device: device.clone(),
             encoder,
             failed: false,
-            uses_heap: false,
             tables: EarlierTables::None,
         })
     }
@@ -69,7 +65,6 @@ impl Batch {
         record: impl FnOnce(&Device, &mut CommandEncoder) -> std::result::Result<(), Failure>,
     ) -> Result<()> {
         let device = &self.device;
-        self.uses_heap |= uses_heap;
         let recorded = record_work(
             &mut self.encoder,
             subject,
@@ -119,12 +114,7 @@ impl Batch {
     /// timeline of the device when it has one.
     pub(crate) fn submit(self) -> Result<Submission> {
         self.check_intact(SUBMIT)?;
-        let call = if self.uses_heap {
-            Call::Handles
-        } else {
-            Call::Other
-        };
-        let failed = |error| from_rhi(SUBMIT, call, error);
+        let failed = |error| from_rhi(SUBMIT, Call::CheckedByRhi, error);
         let timeline = self.device.timeline();
         let fence = timeline.fence(&self.device)?;
         let commands = self.encoder.finish().map_err(failed)?;

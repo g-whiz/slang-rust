@@ -84,7 +84,7 @@ fn descriptor(options: &SamplerOptions, max_anisotropy: u16) -> ::wgpu::SamplerD
         mipmap_filter: mip_filter_to_wgpu(options.mip_filter),
         lod_min_clamp: min_level,
         lod_max_clamp: max_level,
-        compare: options.compare().map(compare_to_wgpu),
+        compare: options.compare.map(compare_to_wgpu),
         anisotropy_clamp: max_anisotropy,
         ..::wgpu::SamplerDescriptor::default()
     }

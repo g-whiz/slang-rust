@@ -1338,7 +1338,7 @@ impl<'a> AccelerationStructureBuildInputTriangles<'a> {
     ///
     /// # Examples
     ///
-    /// See the example of [`Micromap`].
+    /// See the example of [`CommandEncoder::build_micromap`].
     #[must_use]
     pub fn with_opacity_micromap(self, link: OpacityMicromapLink<'a>) -> Self {
         Self {

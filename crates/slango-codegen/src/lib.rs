@@ -123,6 +123,10 @@
 //! change in a minor release, so generate it again after every update instead
 //! of keeping a copy.
 //!
+//! A minor or patch release may refuse input that an earlier release accepted
+//! when that input let a program reach memory it must not reach, or gave wrong
+//! results without an error.
+//!
 //! The release `1.1.0` makes an exception to the promise for a Slang file with
 //! descriptor handles, as [Changes from 1.0.0](#changes-from-100) describes.
 //!
@@ -142,7 +146,7 @@
 //!
 //! [`generate`] took a descriptor handle, the `DescriptorHandle` of Slang, for a
 //! `uint2`, and now gives it a handle type of [`slango`], such as
-//! `slango::TextureHandle`. The code that it returns therefore differs for a
+//! [`slango::TextureHandle`]. The code that it returns therefore differs for a
 //! Slang file with a descriptor handle, and the build with the feature `rhi` of
 //! [`slango`] refuses some of these files. The section of the same name in the
 //! crate documentation of `slango-macros` lists both, with what a program has to

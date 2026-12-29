@@ -114,9 +114,8 @@ impl CommandEncoder {
     /// queue.submit([encoder.finish()?])?;
     /// queue.wait_on_host()?;
     ///
-    /// if let Some(ticks) = pool.read()? {
+    /// if let (Some(ticks), Some(frequency)) = (pool.read()?, device.info().timestamp_frequency()) {
     ///     let elapsed = ticks[1].wrapping_sub(ticks[0]);
-    ///     let frequency = device.info().timestamp_frequency();
     ///     println!("the upload took {elapsed} ticks of {frequency} in a second");
     /// }
     /// # Ok::<(), Box<dyn std::error::Error>>(())

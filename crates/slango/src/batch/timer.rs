@@ -1,5 +1,6 @@
 use std::fmt;
 use std::marker::PhantomData;
+use std::time::Duration;
 
 use super::Batch;
 use crate::backend;
@@ -55,13 +56,13 @@ impl Batch {
     ///
     /// use slango::{Buffer, Kernel, Result};
     ///
-    /// fn measure(kernel: &Kernel, data: &Buffer<f32>) -> Result<Option<u64>> {
+    /// fn measure(kernel: &Kernel, data: &Buffer<f32>) -> Result<Option<Duration>> {
     ///     let mut batch = data.device().batch()?;
     ///     let ((), timer) = batch.time(|batch| {
     ///         kernel.call().bind("data", data).record(batch, [64, 1, 1])
     ///     })?;
     ///     batch.submit()?.wait(Duration::from_secs(1))?;
-    ///     timer.nanoseconds()
+    ///     timer.elapsed()
     /// }
     /// # let _ = measure;
     /// ```
@@ -96,8 +97,8 @@ impl Batch {
 }
 
 impl GpuTimer {
-    /// Returns the time in nanoseconds, or `None` while the GPU has not
-    /// finished the batch. It never waits.
+    /// Returns the time that the GPU took, or `None` while it has not finished
+    /// the batch. It never waits.
     ///
     /// It returns `None` forever when the batch was dropped, and can do so when
     /// [`Batch::submit`] failed, so a loop that waits for the time needs an end
@@ -114,7 +115,6 @@ impl GpuTimer {
     ///
     /// - The clock of the GPU started again at 0 during the measurement.
     /// - The device reports no frequency for its clock.
-    /// - The time does not fit in a [`u64`].
     /// - slang-rhi reports an error.
     ///
     /// # Platform support
@@ -125,8 +125,8 @@ impl GpuTimer {
     /// and not observed. To detect it, call
     /// [`Submission::is_complete`](crate::Submission::is_complete) after the
     /// read. That call returns an error once the device is removed.
-    pub fn nanoseconds(&self) -> Result<Option<u64>> {
-        self.inner.nanoseconds(TIME)
+    pub fn elapsed(&self) -> Result<Option<Duration>> {
+        self.inner.elapsed(TIME)
     }
 }
 

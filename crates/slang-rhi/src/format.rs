@@ -267,7 +267,7 @@ bitflags::bitflags! {
         /// A shader reads the texture through a parameter such as a
         /// `Texture2D`, which needs
         /// [`TextureUsage::SHADER_RESOURCE`](crate::TextureUsage::SHADER_RESOURCE).
-        const SAMPLED = 1;
+        const SHADER_RESOURCE = 1;
         /// A sampler blends the texels of the texture with
         /// [`TextureFilteringMode::Linear`](crate::TextureFilteringMode::Linear).
         const LINEAR_FILTER = 1 << 1;
@@ -284,7 +284,7 @@ bitflags::bitflags! {
         /// A shader reads and writes the texture through a parameter such as
         /// a `RWTexture2D`, which needs
         /// [`TextureUsage::UNORDERED_ACCESS`](crate::TextureUsage::UNORDERED_ACCESS).
-        const STORAGE = 1 << 5;
+        const UNORDERED_ACCESS = 1 << 5;
     }
 }
 
@@ -319,7 +319,7 @@ impl FormatSupport {
         let stored = format.image_format().is_some() && check_written(device_type).is_ok();
         [
             (
-                Self::SAMPLED,
+                Self::SHADER_RESOURCE,
                 has(slang_rhi_sys::FormatSupport::Texture)
                     && has(slang_rhi_sys::FormatSupport::ShaderLoad),
             ),
@@ -340,7 +340,7 @@ impl FormatSupport {
                 has(slang_rhi_sys::FormatSupport::DepthStencil) && depth,
             ),
             (
-                Self::STORAGE,
+                Self::UNORDERED_ACCESS,
                 has(slang_rhi_sys::FormatSupport::Texture)
                     && has(slang_rhi_sys::FormatSupport::ShaderUavLoad)
                     && has(slang_rhi_sys::FormatSupport::ShaderUavStore)
@@ -366,10 +366,10 @@ impl Device {
     /// - A format of integers never has [`FormatSupport::LINEAR_FILTER`],
     ///   [`FormatSupport::RENDER_TARGET`], or [`FormatSupport::BLEND`].
     /// - [`Format::Rgba8UnormSrgb`] and [`Format::Bgra8UnormSrgb`] never have
-    ///   [`FormatSupport::STORAGE`], because Slang has no image format that a
-    ///   shader could declare for them.
+    ///   [`FormatSupport::UNORDERED_ACCESS`], because Slang has no image format
+    ///   that a shader could declare for them.
     /// - [`Format::D32Float`] never has [`FormatSupport::RENDER_TARGET`],
-    ///   [`FormatSupport::BLEND`], or [`FormatSupport::STORAGE`].
+    ///   [`FormatSupport::BLEND`], or [`FormatSupport::UNORDERED_ACCESS`].
     ///
     /// # Examples
     ///
@@ -382,7 +382,7 @@ impl Device {
     ///
     /// let device = Device::new(&DeviceDesc::new(GlobalSession::new()?))?;
     /// let packed = device.format_support(Format::R11G11B10Float)?;
-    /// let format = if packed.contains(FormatSupport::STORAGE) {
+    /// let format = if packed.contains(FormatSupport::UNORDERED_ACCESS) {
     ///     Format::R11G11B10Float
     /// } else {
     ///     Format::Rgba16Float
@@ -401,9 +401,10 @@ impl Device {
     /// # Platform support
     ///
     /// On Vulkan, the answer is that for a two-dimensional texture, and
-    /// [`FormatSupport::SAMPLED`] and [`FormatSupport::STORAGE`] can be set for
-    /// a format that supports the use only in a typed buffer, because slang-rhi
-    /// does not tell the two apart.
+    /// [`FormatSupport::SHADER_RESOURCE`] and
+    /// [`FormatSupport::UNORDERED_ACCESS`] can be set for a format that supports
+    /// the use only in a typed buffer, because slang-rhi does not tell the two
+    /// apart.
     ///
     /// On Direct3D 12, [`Format::D32Float`] does not have
     /// [`FormatSupport::DEPTH_STENCIL`], because slang-rhi asks for another
@@ -411,7 +412,7 @@ impl Device {
     /// and [`Device::create_texture`] creates one.
     ///
     /// On CUDA, no format has [`FormatSupport::RENDER_TARGET`] or
-    /// [`FormatSupport::STORAGE`].
+    /// [`FormatSupport::UNORDERED_ACCESS`].
     pub fn format_support(&self, format: Format) -> Result<FormatSupport> {
         let device_type = self.info().device_type();
         error::check_device_type(device_type, Operation::GetFormatSupport)?;
@@ -653,20 +654,20 @@ pub(crate) mod tests {
 
     #[test]
     fn the_support_of_a_format_leaves_out_what_the_crate_does_not_offer() {
-        let sampled = FormatSupport::SAMPLED;
+        let sampled = FormatSupport::SHADER_RESOURCE;
         let filtered = sampled | FormatSupport::LINEAR_FILTER;
         let drawn = FormatSupport::RENDER_TARGET | FormatSupport::BLEND;
         for (format, device_type, expected) in [
             (
                 Format::Rgba16Float,
                 DeviceType::Vulkan,
-                filtered | drawn | FormatSupport::STORAGE,
+                filtered | drawn | FormatSupport::UNORDERED_ACCESS,
             ),
             (Format::Rgba8UnormSrgb, DeviceType::Vulkan, filtered | drawn),
             (
                 Format::R32Uint,
                 DeviceType::Vulkan,
-                sampled | FormatSupport::STORAGE,
+                sampled | FormatSupport::UNORDERED_ACCESS,
             ),
             (
                 Format::D32Float,
@@ -684,11 +685,11 @@ pub(crate) mod tests {
 
     #[test]
     fn a_shader_reads_a_format_of_integers_on_cuda_without_a_linear_filter() {
-        let read = FormatSupport::SAMPLED | FormatSupport::LINEAR_FILTER;
+        let read = FormatSupport::SHADER_RESOURCE | FormatSupport::LINEAR_FILTER;
         assert!(support(Format::Rgba16Float, DeviceType::Cuda).contains(read));
         assert_eq!(
             support(Format::R32Uint, DeviceType::Cuda) & read,
-            FormatSupport::SAMPLED
+            FormatSupport::SHADER_RESOURCE
         );
     }
 
@@ -703,7 +704,7 @@ pub(crate) mod tests {
             "{error}"
         );
         for format in [Format::Rgba16Float, Format::R32Uint] {
-            assert!(!support(format, DeviceType::Cuda).contains(FormatSupport::STORAGE));
+            assert!(!support(format, DeviceType::Cuda).contains(FormatSupport::UNORDERED_ACCESS));
         }
     }
 
@@ -722,7 +723,7 @@ pub(crate) mod tests {
                     slang_rhi_sys::FormatSupport::Texture,
                     slang_rhi_sys::FormatSupport::ShaderLoad,
                 ]),
-                FormatSupport::SAMPLED,
+                FormatSupport::SHADER_RESOURCE,
             ),
             (
                 raw(&[slang_rhi_sys::FormatSupport::ShaderSample]),
@@ -750,7 +751,7 @@ pub(crate) mod tests {
                     slang_rhi_sys::FormatSupport::ShaderUavLoad,
                     slang_rhi_sys::FormatSupport::ShaderUavStore,
                 ]),
-                FormatSupport::STORAGE,
+                FormatSupport::UNORDERED_ACCESS,
             ),
         ] {
             assert_eq!(

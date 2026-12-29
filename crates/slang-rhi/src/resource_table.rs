@@ -312,7 +312,7 @@ impl DescriptorHandleKind {
 /// }
 /// # let _ = handles;
 /// ```
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct DescriptorHandle {
     kind: DescriptorHandleKind,
     value: u64,
@@ -326,7 +326,7 @@ pub struct DescriptorHandle {
 
 /// The number of a resource table, which no other table of the process has, not
 /// even after the table is gone.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct TableId(u64);
 
 impl TableId {
@@ -428,7 +428,7 @@ impl DescriptorHandle {
 }
 
 /// The shape and the format of the texture of a handle.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Texels {
     dimension: TextureDimension,
     format: Format,

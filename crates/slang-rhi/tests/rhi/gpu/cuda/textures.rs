@@ -513,7 +513,12 @@ fn a_kernel_reads_exact_texels_of_every_format_of_integers_on_cuda() {
         let support = device
             .format_support(texel.format)
             .expect("the device reports its support");
-        assert_eq!(support, FormatSupport::SAMPLED, "{:?}", texel.format);
+        assert_eq!(
+            support,
+            FormatSupport::SHADER_RESOURCE,
+            "{:?}",
+            texel.format
+        );
         let (texture, layers) = Shape::Flat.filled(&device, texel);
         let actual = read_texels(&device, (texel, Shape::Flat), &texture, None);
         texel.assert_read(&layers.concat(), &actual, "in two dimensions");

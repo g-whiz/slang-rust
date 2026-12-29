@@ -2,6 +2,7 @@
 use std::ffi::CString;
 use std::ffi::{CStr, c_char, c_void};
 use std::fmt;
+use std::num::NonZeroU64;
 #[cfg(feature = "optix")]
 use std::path::{Path, PathBuf};
 use std::ptr::{self, NonNull};
@@ -702,7 +703,7 @@ pub struct DeviceInfo {
     opacity_micromaps: bool,
     cooperative_vectors: CooperativeVectorSupport,
     bindless: bool,
-    timestamp_frequency: u64,
+    timestamp_frequency: Option<NonZeroU64>,
 }
 
 /// The largest sizes in texels along an axis of each shape of texture and the
@@ -1144,14 +1145,14 @@ impl DeviceInfo {
     }
 
     /// Returns the number of ticks of a timestamp of the device in one second,
-    /// as slang-rhi reports it, which is 0 when the device reports none.
+    /// as slang-rhi reports it, or `None` when the device reports none.
     ///
     /// # Examples
     ///
     /// See the example of
     /// [`CommandEncoder::write_timestamp`](crate::CommandEncoder::write_timestamp).
     #[must_use]
-    pub fn timestamp_frequency(&self) -> u64 {
+    pub fn timestamp_frequency(&self) -> Option<NonZeroU64> {
         self.timestamp_frequency
     }
 }
@@ -1225,7 +1226,7 @@ pub struct Device {
 
 /// The number of a device, which its clones share and no other device of the
 /// process has, not even after the device is gone.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct DeviceId(pub(crate) u64);
 
 impl DeviceId {
@@ -1581,7 +1582,7 @@ fn read_info(raw: &Owned<IDevice>) -> Result<DeviceInfo> {
             && traces(Feature::OpacityMicromap),
         cooperative_vectors,
         bindless: offers_bindless(device_type) && has_feature(Feature::Bindless),
-        timestamp_frequency: info.timestampFrequency,
+        timestamp_frequency: NonZeroU64::new(info.timestampFrequency),
     })
 }
 
@@ -1794,7 +1795,7 @@ impl DeviceInfo {
             linear_swept_spheres: false,
             opacity_micromaps: false,
             cooperative_vectors: cooperative_vector_support(device_type, false, false),
-            timestamp_frequency: 0,
+            timestamp_frequency: None,
         }
     }
 

@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use slango::{Buffer, Device, Error, ErrorKind, Result};
 
 use super::{LONG, STEP, advance, assert_finishes, assert_refused, device};
@@ -38,20 +40,20 @@ pub(in crate::gpu) fn assert_a_costly_pass_takes_longer(device: &Device) -> Resu
             Ok(rounds)
         })?;
         assert_eq!(value, rounds);
-        assert_eq!(timer.nanoseconds()?, None, "the batch is not submitted");
+        assert_eq!(timer.elapsed()?, None, "the batch is not submitted");
         timers.push(timer);
     }
     batch.submit()?;
     data.read()?;
-    let nanoseconds = timers
+    let durations = timers
         .iter()
-        .map(|timer| Ok(timer.nanoseconds()?.expect("the batch has finished")))
-        .collect::<Result<Vec<u64>>>()?;
-    let (costly, cheap) = nanoseconds.split_last().expect("the costly pass");
+        .map(|timer| Ok(timer.elapsed()?.expect("the batch has finished")))
+        .collect::<Result<Vec<Duration>>>()?;
+    let (costly, cheap) = durations.split_last().expect("the costly pass");
     let shortest = cheap.iter().min().expect("a cheap pass");
     assert!(
         costly > shortest,
-        "the cheap passes took {cheap:?} ns and the costly one {costly} ns"
+        "the cheap passes took {cheap:?} and the costly one {costly:?}"
     );
     Ok(())
 }
@@ -128,10 +130,10 @@ fn a_timer_of_a_dropped_batch_never_becomes_ready() -> Result<()> {
     let ((), timer) = batch.time(|_batch| Ok::<_, Error>(()))?;
     drop(batch);
     assert_finishes(&device.batch()?.submit()?)?;
-    assert_eq!(timer.nanoseconds()?, None);
+    assert_eq!(timer.elapsed()?, None);
     let mut batch = device.batch()?;
     let ((), timer) = batch.time(|_batch| Ok(()))?;
     assert!(batch.submit()?.wait(LONG)?);
-    assert!(timer.nanoseconds()?.is_some());
+    assert!(timer.elapsed()?.is_some());
     Ok(())
 }

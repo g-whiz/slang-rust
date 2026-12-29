@@ -129,7 +129,7 @@ fn rejected(
     error: slang_rhi::Error,
 ) -> Error {
     let call = if uses_heap || earlier == EarlierTables::Attached {
-        Call::Handles
+        Call::CheckedByRhi
     } else {
         Call::Other
     };

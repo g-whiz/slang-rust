@@ -411,13 +411,15 @@ impl<'a> TypeLayout<'a> {
     /// # Errors
     ///
     /// Returns an error of kind [`ErrorKind::InvalidUtf8`] when the name of the type
-    /// is not valid UTF-8.
+    /// is not valid UTF-8. For a `Conditional`, returns the errors of
+    /// [`Type::full_name`] too.
     ///
     /// # Panics
     ///
     /// Panics when it is called while another call of this crate into Slang
     /// is in progress on the same thread, because Slang is not reentrant. Only
     /// code that Slang calls back during such a call can do that.
+    #[doc(hidden)]
     pub fn hides_contents(self) -> Result<bool> {
         if self.kind().ok() != Some(TypeKind::Struct) || self.field_layouts().next().is_some() {
             return Ok(false);
@@ -548,11 +550,14 @@ impl<'a> TypeLayout<'a> {
     ///
     /// # Errors
     ///
-    /// Returns an error of kind [`ErrorKind::InvalidArgument`] when `name`
-    /// contains a NUL byte, which Slang cannot take, or when the structure inherits
-    /// the field or inherits at all and `name` has a `.` or a `::`, and an error of kind
-    /// [`ErrorKind::Internal`] when Slang reports a negative position other
-    /// than the -1 of a name that it does not find.
+    /// Returns an error of one of these kinds:
+    ///
+    /// - [`ErrorKind::InvalidArgument`] when `name` contains a NUL byte, which
+    ///   Slang cannot take, when the structure inherits the field, or when the
+    ///   structure inherits from another one and `name` has a `.` or a `:`.
+    /// - [`ErrorKind::InvalidUtf8`] when the name of a field is not valid UTF-8.
+    /// - [`ErrorKind::Internal`] when Slang reports a negative position other than
+    ///   the -1 of a name that it does not find.
     ///
     /// # Panics
     ///
