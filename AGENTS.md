@@ -76,13 +76,13 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 
 ## Project Status
 
-This section is the one place for status, as of 2026-12-29. The agent updates it, and its date, in the same change that alters what exists, and it replaces what is no longer current instead of adding an account of the change. The git history holds that account.
+This section is the one place for status, as of 2026-12-31. The agent updates it, and its date, in the same change that alters what exists, and it replaces what is no longer current instead of adding an account of the change. The git history holds that account.
 
 ### Releases
 
-The published version is `1.0.0`, which crates.io holds for all eleven crates, with `slang-src` at `1.0.0-slang.2026.23.1.0.g2cce5d213`. Its tag `v1.0.0` is on the commit `d3b07a2`. The earlier releases are `0.1.0-alpha.1`, of eight crates, and `0.2.0-alpha.1`, of all eleven.
+The published version is `1.1.0`, which crates.io holds for all eleven crates, with `slang-src` at `1.1.0-slang.2026.23.1.0.g2cce5d213`. Its tag `v1.1.0` is on the commit `1a673874`. The earlier releases are `0.1.0-alpha.1`, of eight crates, and `0.2.0-alpha.1` and `1.0.0`, of all eleven.
 
-The next release is `1.1.0` (Section 9.12 of `docs/design/tooling.md`). The manifests carry its versions, but the owner has not published it. TOOL-37 of that design gives the version that `main` carries between releases.
+`main` carries the provisional version `1.1.1-dev`, which is never published (TOOL-37 of `docs/design/tooling.md`).
 
 The crates follow Semantic Versioning within the limits of ARCH-41 of `docs/design/architecture.md`, which each crate states in the section `# Stability` of its documentation.
 
@@ -109,11 +109,11 @@ Section 15 of `docs/design/architecture.md` defines each milestone and its exit 
 - M16, calls of plain Slang functions, automatic differentiation, and tensors in `slango`.
 - M17, neural primitives: the optimizer `Adam`, cooperative vectors, the module `slang.neural` behind the feature `neural`, and the example `fit-function`.
 - M18, typed bindings of `slango-macros` for ray tracing pipelines.
-- M19, link sessions of `slango`, which link user modules at run time, is implemented in `slang-compiler`, `slango`, and `slango-macros` and is in no published version.
-- M20, textures of several shapes with mip levels, high dynamic range and integer formats, and writes from a shader on the backend `rhi`, is implemented in `slang-rhi`, `slango`, and `slango-macros` and is in no published version. Some of its exit criteria are open (Section 15.24 of `docs/design/architecture.md`).
-- M21, bindless resources in `slang-rhi`, in the backend `rhi` of `slango`, and in the typed bindings of `slango-macros`. They exist and are in no published version. In `slango` and the typed bindings, these parts are missing and follow on a later branch: read-write texture handles, which are `RwTextureHandle` and `ResourceTable::add_read_write_texture`, and handles of textures other than a `Texture2D` of `float` values.
+- M19, link sessions of `slango`, which link user modules at run time, in `slang-compiler`, `slango`, and `slango-macros`.
+- M20, textures of several shapes with mip levels, high dynamic range and integer formats, and writes from a shader on the backend `rhi`, is implemented in `slang-rhi`, `slango`, and `slango-macros`. Some of its exit criteria are open (Section 15.24 of `docs/design/architecture.md`).
+- M21, bindless resources, is implemented in `slang-rhi`, and in part in the backend `rhi` of `slango` and the typed bindings of `slango-macros`. In the latter two, these parts are missing and follow on a later branch: read-write texture handles, which are `RwTextureHandle` and `ResourceTable::add_read_write_texture`, and handles of textures other than a `Texture2D` of `float` values.
 - M22, fences, indirect commands, timestamps, read-back without a wait, and debug groups in `slang-rhi`, batches in the backend `rhi` of `slango`, and the generated methods of `slango-macros` for batches and indirect dispatches.
-- M23, spheres, linear swept spheres, and opacity micromaps, is implemented in `slang-rhi`, `slango`, and `slango-macros` and is in no published version. On OptiX, rays miss linear swept spheres built with `PREFER_FAST_BUILD` (RKB-141 of `docs/design/slang-rhi.md`). Spheres and linear swept spheres have not run on Vulkan hardware, because no Vulkan device of the development container offers them.
+- M23, spheres, linear swept spheres, and opacity micromaps, in `slang-rhi`, `slango`, and `slango-macros`. On OptiX, rays miss linear swept spheres built with `PREFER_FAST_BUILD` (RKB-141 of `docs/design/slang-rhi.md`). Spheres and linear swept spheres have not run on Vulkan hardware, because no Vulkan device of the development container offers them.
 
 After M18, the recorded Slang moved to `2026.23.1`, and the answers to the reviews of the public API changed names and signatures. The section `# Changes from 0.2.0-alpha.1` in the documentation of each crate except `slang-src` lists what changed in it.
 
